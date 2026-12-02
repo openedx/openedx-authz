@@ -7,6 +7,8 @@ The ``icon`` field of permission categories, permissions, roles, and role extens
 
 ``openedx-authz`` owns these identifiers, and they do not depend on an icon library. The API returns the identifier as written, and each client decides which icon to draw for it. A client that has no icon for an identifier shows a default icon.
 
+Each table lists what an identifier represents in the authorization framework, and an example of the icon that ``@openedx/paragon/icons`` provides for it. The example is a reference for client implementations, which can draw a different icon.
+
 The same values are available in Python as ``openedx_authz.constants.icons.AUTHZ_ICONS``.
 
 .. contents:: Contents
@@ -18,408 +20,581 @@ Roles and permissions
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``institution``
-     - Institution or organization
+     - An organization, covering all of its courses and libraries
+     - ``AccountBalance``
    * - ``person``
      - A single user
+     - ``Person``
    * - ``place``
-     - Location
+     - A location or scope filter
+     - ``LocationOn``
    * - ``add``
-     - Add or create
+     - Permission to create or add something, such as a role assignment
+     - ``Plus``
    * - ``school``
-     - School or course
+     - A course or a set of courses
+     - ``School``
    * - ``language``
-     - Language or platform-wide
+     - All organizations (global)
+     - ``Language``
    * - ``library_books``
-     - Content libraries
+     - A library, or library updates in a course
+     - ``LibraryBooks``
+   * - ``collections_bookmark``
+     - A library as a collection of content
+     - ``CollectionsBookmark``
    * - ``remove_red_eye``
-     - View-only access
+     - Read-only access to view something
+     - ``RemoveRedEye``
    * - ``book_open``
      - Courses and course content
+     - ``BookOpen``
    * - ``edit_outline``
-     - Edit, lighter variant
+     - Permission to edit or change something
+     - ``EditOutline``
    * - ``edit``
-     - Edit
+     - Permission to edit, in a stronger variant than ``edit_outline``
+     - ``Edit``
    * - ``download_done``
-     - Publish or finish content
+     - Permission to publish or finalize content
+     - ``DownloadDone``
    * - ``checklist``
-     - Checklists
+     - Checklists and completion requirements
+     - ``Checklist``
    * - ``spinner``
-     - Loading or processing
+     - Processing or in-progress operations
+     - ``SpinnerIcon``
    * - ``settings``
-     - Settings
+     - Permission to manage or configure something
+     - ``Settings``
    * - ``description``
-     - Document or details
+     - Documents and details
+     - ``Description``
    * - ``folder``
-     - Folder or files
+     - Files and file collections
+     - ``Folder``
    * - ``delete``
-     - Delete
+     - Permission to delete something
+     - ``Delete``
    * - ``calendar``
      - Dates and schedules
+     - ``Calendar``
+   * - ``event``
+     - A single date or deadline, such as an extension
+     - ``Event``
    * - ``award``
-     - Certificates and awards
+     - Grading and certificates
+     - ``Award``
    * - ``people``
      - Several users or a team
+     - ``People``
+   * - ``group``
+     - A single group, such as a team
+     - ``Group``
    * - ``tag``
      - Tags and taxonomies
+     - ``LocalOffer``
    * - ``verified``
-     - Verified or approved
+     - Verified or approved items
+     - ``Verified``
    * - ``download``
-     - Download
+     - Permission to download
+     - ``Download``
    * - ``arrow_downward``
-     - Import
+     - Permission to import
+     - ``ArrowDownward``
    * - ``arrow_upward``
-     - Export
+     - Permission to export
+     - ``ArrowUpward``
    * - ``draw_shapes``
-     - Shapes and drawing. The built-in schema uses it for legacy role permissions
+     - Legacy role permissions
+     - ``DrawShapes``
    * - ``program``
      - Programs
+     - ``Program``
    * - ``text_snippet``
      - Text content
+     - ``TextSnippet``
    * - ``auto_awesome_mosaic``
      - Grouped content or blocks
+     - ``AutoAwesomeMosaic``
 
 Navigation
 **********
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``arrow_back``
-     - Go back to the previous page/view
+     - Return to a previous step
+     - ``ArrowBack``
    * - ``arrow_forward``
-     - Move forward, next step, "Continue" CTA
+     - Continue to a next step
+     - ``ArrowForward``
    * - ``chevron_left``
-     - Pagination, carousels, collapse side panel
+     - Previous page or collapsed side panel
+     - ``ChevronLeft``
    * - ``chevron_right``
-     - Pagination, breadcrumbs, navigable rows
+     - Next page or navigable item
+     - ``ChevronRight``
    * - ``expand_more``
-     - Open accordions, collapsible and outline sections
+     - Expandable section
+     - ``ExpandMore``
    * - ``expand_less``
-     - Close accordions and expanded sections
+     - Collapsible section
+     - ``ExpandLess``
    * - ``arrow_drop_down``
-     - Dropdowns, selects and drop-down menus
+     - Drop-down selection
+     - ``ArrowDropDown``
    * - ``home``
-     - Home / learner or Studio dashboard
+     - The home or dashboard area
+     - ``Home``
    * - ``menu``
-     - Hamburger menu in the mobile header
+     - A menu of options
+     - ``MenuIcon``
    * - ``more_vert``
-     - Row or card action menu (kebab)
+     - More actions on an item
+     - ``MoreVert``
    * - ``more_horiz``
-     - Secondary actions, breadcrumb overflow
+     - More secondary actions
+     - ``MoreHoriz``
    * - ``open_in_new``
-     - External link / open in a new tab
+     - An external resource
+     - ``OpenInNew``
    * - ``close``
-     - Close modals, toasts, chips and panels
+     - Dismiss or close
+     - ``Close``
    * - ``drag_indicator``
-     - Reorder items with drag & drop (outline, lists)
+     - Reordering
+     - ``DragIndicator``
    * - ``logout``
-     - Sign out
+     - Signing out
+     - ``Logout``
    * - ``arrow_drop_up``
-     - Open state of dropdowns; ascending sort in tables
+     - Ascending order or an open drop-down
+     - ``ArrowDropUp``
    * - ``unfold_more``
-     - Sortable table column with no sort applied
+     - Sortable without an order applied
+     - ``UnfoldMore``
    * - ``first_page``
-     - Go to the first page in pagination
+     - The first page
+     - ``FirstPage``
    * - ``last_page``
-     - Go to the last page in pagination
+     - The last page
+     - ``LastPage``
    * - ``fullscreen``
-     - View content or editor in full screen
+     - Full-screen view
+     - ``Fullscreen``
    * - ``fullscreen_exit``
-     - Exit full screen
+     - Leaving full-screen view
+     - ``FullscreenExit``
    * - ``login``
-     - Sign in
+     - Signing in
+     - ``Login``
 
 Actions
 *******
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``add_circle_outline``
-     - Add an item in lists or forms
+     - Permission to add an item, in a lighter variant
+     - ``AddCircleOutline``
    * - ``remove``
-     - Remove item, decrement, collapse
+     - Permission to remove something
+     - ``Remove``
    * - ``delete_outline``
-     - Delete, lighter variant (table rows)
+     - Permission to delete, in a lighter variant
+     - ``DeleteOutline``
    * - ``content_copy``
-     - Copy to clipboard / duplicate
+     - Permission to copy or duplicate something
+     - ``ContentCopy``
    * - ``save``
-     - Save changes
+     - Permission to save changes
+     - ``Save``
    * - ``search``
-     - Global search, search fields, table filters
+     - Permission to search or discover items
+     - ``Search``
    * - ``check``
-     - Confirm, select option, completed item
+     - A confirmed or completed item
+     - ``Check``
    * - ``refresh``
-     - Reload data / retry
+     - Reloading or retrying
+     - ``Refresh``
    * - ``link``
-     - Insert or copy a link
+     - Links to resources
+     - ``Link``
    * - ``upload``
-     - Upload files (Dropzone, assets, CSV)
+     - Permission to upload
+     - ``Upload``
    * - ``filter_list``
-     - Open the filter panel in tables and lists
+     - Filtering items
+     - ``FilterList``
    * - ``sort``
-     - Sort lists
+     - Ordering items
+     - ``Sort``
    * - ``publish``
-     - Publish content (Studio)
+     - Permission to publish content
+     - ``Publish``
    * - ``visibility``
-     - Show / preview / visible content
+     - Items that are visible
+     - ``Visibility``
    * - ``visibility_off``
-     - Hide / content hidden from learners; show password
+     - Items that are hidden
+     - ``VisibilityOff``
    * - ``add_circle``
-     - Add in prominent contexts (blocks, sections)
+     - Permission to add an item, in a prominent variant
+     - ``AddCircle``
    * - ``remove_circle_outline``
-     - Remove an item from a list or assignment
+     - Permission to remove an item from a list or assignment
+     - ``RemoveCircleOutline``
    * - ``undo``
-     - Undo action in editors
+     - Reverting a change
+     - ``Undo``
    * - ``redo``
-     - Redo action in editors
+     - Reapplying a change
+     - ``Redo``
    * - ``share``
-     - Share course, certificate or content
+     - Permission to share something
+     - ``Share``
    * - ``tune``
-     - Advanced filter or view settings
+     - Advanced settings
+     - ``Tune``
    * - ``print``
-     - Print (certificates, progress, reports)
+     - Permission to print
+     - ``Print``
    * - ``send``
-     - Send a message, invitation or bulk email
+     - Permission to send messages or invitations
+     - ``Send``
    * - ``archive``
-     - Archive a course, library or item
+     - Archived items
+     - ``Archive``
    * - ``block``
-     - Block / access denied
+     - Blocked or denied access
+     - ``Block``
 
 Status & feedback
 *****************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``info``
-     - Informational alerts
+     - Informational status
+     - ``Info``
    * - ``info_outline``
-     - Informational tooltips next to labels
+     - Informational status, in a lighter variant
+     - ``InfoOutline``
    * - ``warning``
-     - Warning alerts
+     - A warning status
+     - ``Warning``
    * - ``error``
-     - Error alerts and validations
+     - An error status
+     - ``Error``
    * - ``error_outline``
-     - Form error messages (lighter variant)
+     - An error status, in a lighter variant
+     - ``ErrorOutline``
    * - ``check_circle``
-     - Success, completed, active state
+     - A successful or active status
+     - ``CheckCircle``
    * - ``cancel``
-     - Failed, rejected, clear field
+     - A failed or rejected status
+     - ``Cancel``
    * - ``help_outline``
-     - Help / support in header and forms
+     - Help or support
+     - ``HelpOutline``
    * - ``access_time``
-     - Duration, estimated time, time of day
+     - Durations and time of day
+     - ``AccessTime``
    * - ``check_circle_outline``
-     - Completed, lighter variant
+     - A completed status, in a lighter variant
+     - ``CheckCircleOutline``
    * - ``help``
-     - Prominent contextual help
+     - Help, in a prominent variant
+     - ``Help``
    * - ``pending``
-     - Pending state (requests, tasks in progress)
+     - A pending status
+     - ``Pending``
    * - ``hourglass_empty``
-     - Waiting / processing in the background
+     - Waiting or background processing
+     - ``HourglassEmpty``
    * - ``sync``
-     - Syncing / sync with external systems
+     - Synchronization with another system, such as library updates
+     - ``Sync``
    * - ``schedule``
-     - Scheduled, future release date
+     - A scheduled or future date
+     - ``Schedule``
    * - ``alarm``
      - Reminders and deadlines
+     - ``Alarm``
 
 Users & access
 **************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``account_circle``
-     - Default avatar / user menu
+     - A user account
+     - ``AccountCircle``
    * - ``person_add``
-     - Add user / invite a team member
+     - Adding a user, such as enrolling a learner
+     - ``PersonAdd``
    * - ``person_remove``
-     - Remove a user from a role, team or course
+     - Removing a user from a role, team, or course
+     - ``PersonRemove``
    * - ``groups``
-     - Teams, cohorts, learner groups
+     - Several groups, such as cohorts or learner groups
+     - ``Groups``
    * - ``manage_accounts``
-     - Manage users and their permissions
+     - Managing users and their permissions
+     - ``ManageAccounts``
    * - ``admin_panel_settings``
-     - Administration / admin role
+     - Administration roles
+     - ``AdminPanelSettings``
    * - ``lock``
-     - Locked content, no permission, prerequisites
+     - Restricted or locked access
+     - ``Lock``
    * - ``lock_open``
-     - Unlocked content / access granted
+     - Unlocked access or access granted
+     - ``LockOpen``
    * - ``email``
-     - Email, contact, invitations
+     - Email and invitations
+     - ``Email``
    * - ``supervisor_account``
-     - Staff, instructors, supervisory roles
+     - Staff and supervisory roles
+     - ``SupervisorAccount``
    * - ``security``
-     - Security, access policies
+     - Security and access policies
+     - ``Security``
    * - ``verified_user``
-     - Verified user or identity
+     - A verified user or identity
+     - ``VerifiedUser``
    * - ``key``
-     - Credentials, API keys, permissions
+     - Credentials and permissions
+     - ``Key``
 
 Learning & content
 ******************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``assignment``
-     - Assignments, problems and assessments
+     - Assignments, problems, and assessments
+     - ``Assignment``
    * - ``quiz``
      - Exams and quizzes
+     - ``Quiz``
    * - ``grading``
-     - Grades, gradebook, grading policy
+     - Grades and grading tools
+     - ``Grading``
    * - ``assessment``
-     - Performance reports and analytics
+     - Reports and analytics
+     - ``Assessment``
    * - ``article``
-     - Pages, articles, text/HTML components
+     - Pages and text content
+     - ``Article``
    * - ``videocam``
-     - Video components
+     - Video content
+     - ``Videocam``
    * - ``play_circle``
-     - Play video / start lesson
+     - Playing media or starting a lesson
+     - ``PlayCircle``
    * - ``forum``
      - Discussions and forums
+     - ``Forum``
    * - ``extension``
-     - XBlocks, plugins and integrations (LTI)
+     - XBlocks, plugins, and integrations
+     - ``Extension``
    * - ``workspace_premium``
      - Certificates and credentials
+     - ``WorkspacePremium``
    * - ``lms_book``
-     - Reading unit in the course outline (LMS icon)
+     - A reading unit in the course outline
+     - ``LmsBook``
    * - ``lms_videocam``
-     - Video unit in the course outline (LMS icon)
+     - A video unit in the course outline
+     - ``LmsVideocam``
    * - ``lms_edit_square``
-     - Problem/exercise unit in the outline (LMS icon)
+     - A problem unit in the course outline
+     - ``LmsEditSquare``
    * - ``lms_completion_solid``
-     - Completed unit in the outline (LMS icon)
+     - A completed unit in the course outline
+     - ``LmsCompletionSolid``
    * - ``auto_stories``
-     - Readings, study material
+     - Readings and study material
+     - ``AutoStories``
    * - ``book``
      - Textbooks
+     - ``Book``
    * - ``play_arrow``
-     - Play / resume course
+     - Playing or resuming content
+     - ``PlayArrow``
    * - ``pause``
-     - Pause playback
+     - Pausing content
+     - ``Pause``
    * - ``question_answer``
-     - Questions and answers in forums
+     - Questions and answers
+     - ``QuestionAnswer``
    * - ``comment``
      - Comments
+     - ``Comment``
    * - ``notes``
-     - Learner notes / annotations
+     - Notes, annotations, and content items
+     - ``Notes``
    * - ``code``
-     - Code components / raw HTML / editor
+     - Code or raw HTML content
+     - ``Code``
    * - ``translate``
-     - Translations / video transcripts
+     - Translations and transcripts
+     - ``Translate``
    * - ``accessibility``
-     - Accessibility options and statement
+     - Accessibility options
+     - ``Accessibility``
 
 Files & data
 ************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``insert_drive_file``
-     - Generic file / assets / Files & Uploads
+     - A generic file or asset
+     - ``InsertDriveFile``
    * - ``upload_file``
-     - Upload a file (course import, user CSV)
+     - Permission to upload a file, such as a course import
+     - ``UploadFile``
    * - ``attach_file``
-     - Attach a file
+     - Attaching a file
+     - ``AttachFile``
    * - ``image``
-     - Images, image component, placeholder
+     - Images
+     - ``ImageIcon``
    * - ``bar_chart``
      - Charts and statistics
+     - ``BarChart``
    * - ``folder_open``
-     - Open folder / file browser
+     - An open folder or file browser
+     - ``FolderOpen``
    * - ``attachment``
-     - Attached file, similar to ``attach_file``
+     - An attached file, similar to ``attach_file``
+     - ``Attachment``
    * - ``picture_as_pdf``
-     - PDF document
+     - PDF documents
+     - ``PictureAsPdf``
    * - ``trending_up``
-     - Progress, rising metrics
+     - Progress or rising metrics
+     - ``TrendingUp``
    * - ``insights``
-     - Insights / course analytics
+     - Analytics
+     - ``Insights``
 
 Views & layout
 **************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``dashboard``
-     - Main panel / dashboard
+     - A dashboard or main panel
+     - ``Dashboard``
    * - ``grid_view``
-     - Switch to grid view (cards)
+     - A grid view of items
+     - ``GridView``
    * - ``view_list``
-     - Switch to list view
+     - A list view of items
+     - ``ViewList``
    * - ``list``
-     - Simple lists / index
+     - Lists or an index
+     - ``List``
 
 Communication
 *************
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``notifications``
-     - Notifications bell
+     - Notifications
+     - ``Notifications``
    * - ``notifications_off``
-     - Mute / turn off notifications
+     - Notifications turned off
+     - ``NotificationsOff``
    * - ``announcement``
      - Course announcements and updates
+     - ``Announcement``
 
 General
 *******
 
 .. list-table::
    :header-rows: 1
-   :widths: 35 65
+   :widths: 30 45 25
 
    * - Identifier
-     - Suggested use
+     - Represents
+     - Paragon example
    * - ``star``
-     - Favorites, ratings (active state)
+     - Favorites (active)
+     - ``Star``
    * - ``star_border``
-     - Favorites, ratings (inactive state)
+     - Favorites (inactive)
+     - ``StarBorder``
    * - ``bookmark``
-     - Content bookmarks (active state)
+     - Bookmarks (active)
+     - ``Bookmark``
    * - ``bookmark_border``
-     - Content bookmarks (inactive state)
+     - Bookmarks (inactive)
+     - ``BookmarkBorder``
    * - ``public``
-     - Public visibility / open content
+     - Public or open content
+     - ``Public``
    * - ``bolt``
-     - Quick actions, automations
+     - Quick actions and automations
+     - ``Bolt``
    * - ``lightbulb``
-     - Tips, suggestions, hints
+     - Tips and suggestions
+     - ``Lightbulb``
 
 Changing the set
 ****************

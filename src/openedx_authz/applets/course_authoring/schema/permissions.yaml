@@ -38,7 +38,7 @@ permission_categories:
   - id: course_team
     display_name: Course team
     description: Permissions for viewing course team members and managing course role assignments.
-    icon: groups
+    icon: group
   - id: course_tags_taxonomies
     display_name: Tags
     description: Permissions for managing course tags and exporting tag data.

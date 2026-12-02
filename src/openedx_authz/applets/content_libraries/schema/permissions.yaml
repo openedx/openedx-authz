@@ -10,7 +10,7 @@ permission_categories:
   - id: library
     display_name: Library
     description: Permissions related to viewing, managing, and publishing the library structure and metadata.
-    icon: library_books
+    icon: collections_bookmark
   - id: library_content
     display_name: Content
     description: Permissions for editing, publishing, and reusing content within the library.
@@ -18,7 +18,7 @@ permission_categories:
   - id: library_team
     display_name: Team
     description: Permissions for viewing and managing users who have access to the library.
-    icon: groups
+    icon: group
   - id: library_collection
     display_name: Collection
     description: Permissions for creating and managing content collections within the library.

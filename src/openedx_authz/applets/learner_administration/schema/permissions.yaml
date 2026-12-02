@@ -7,7 +7,7 @@ permission_categories:
   - id: course_learner_extensions
     display_name: Learner extensions
     description: Permissions for viewing and managing individual learner extensions in the Instructor Dashboard.
-    icon: calendar
+    icon: event
   - id: course_cohorts_content_groups
     display_name: Cohorts & content groups
     description: Permissions for organizing learners into cohorts in the Instructor Dashboard and configuring content groups in Studio.

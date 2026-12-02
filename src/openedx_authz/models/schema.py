@@ -37,6 +37,7 @@ __all__ = [
     "AuthzPermissionDefinition",
     "AuthzRoleDefinition",
     "AuthzRolePermission",
+    "AuthzPermissionDependency",
     "AuthzCategorySource",
     "AuthzPermissionSource",
     "AuthzRoleSource",
@@ -396,6 +397,50 @@ class AuthzRolePermission(TimeStampedModel):
         # ``self.role_id``/``self.permission_id`` are the FK columns (integers),
         # not the stable schema identifiers, so traverse to the definitions.
         return f"{self.role.role_id} -> {self.permission.identifier} @ {self.scope}"
+
+
+class AuthzPermissionDependencyManager(models.Manager):
+    """Manager for :class:`AuthzPermissionDependency`."""
+
+    def dependency_map(self) -> dict[str, list[str]]:
+        """Return every stored permission ID mapped to the IDs of its direct dependencies, in one query.
+
+        The map covers all stored dependencies, as the dependency helpers require. It always reads
+        every stored dependency, even when called through a related manager such as
+        ``permission.dependencies``. Permissions without dependencies are not keys.
+        """
+        dependency_map: dict[str, list[str]] = {}
+        for namespace, name, depends_on_namespace, depends_on_name in self.model.objects.values_list(
+            "permission__namespace", "permission__name", "depends_on__namespace", "depends_on__name"
+        ):
+            dependency_map.setdefault(f"{namespace}.{name}", []).append(f"{depends_on_namespace}.{depends_on_name}")
+        return dependency_map
+
+
+class AuthzPermissionDependency(TimeStampedModel):
+    """A direct dependency of one permission on another (ADR 0034 §5).
+
+    .. no_pii:
+
+    Each row corresponds to one rendered Casbin ``g2`` row and marks that row as schema-owned.
+    It has no scope, because ``g2`` rows have none, and no source records, because only the file
+    that defines a permission declares its dependencies.
+    """
+
+    permission = models.ForeignKey(AuthzPermissionDefinition, on_delete=models.CASCADE, related_name="dependencies")
+    depends_on = models.ForeignKey(AuthzPermissionDefinition, on_delete=models.CASCADE, related_name="dependents")
+
+    objects = AuthzPermissionDependencyManager()
+
+    class Meta:
+        verbose_name = "Authz Permission Dependency"
+        verbose_name_plural = "Authz Permission Dependencies"
+        constraints = [
+            models.UniqueConstraint(fields=["permission", "depends_on"], name="authz_permission_dependency_uniq"),
+        ]
+
+    def __str__(self):
+        return f"{self.permission.identifier} -> {self.depends_on.identifier}"
 
 
 # ---------------------------------------------------------------------------

@@ -58,6 +58,19 @@ class SortOrder(BaseEnum):
     DESC = "desc"
 
 
+class RoleRemovalAssignmentsAction(BaseEnum):
+    """Enum for what removing a custom role does with its assignments (ADR 0036)."""
+
+    REVOKE = "revoke"
+
+
+class RoleNameUnavailableReason(BaseEnum):
+    """Enum for why a new custom role cannot use a display name (ADR 0036)."""
+
+    TAKEN = "taken"
+    INVALID = "invalid"
+
+
 class SearchField(BaseEnum):
     """Enum for the fields allowed for text search filtering."""
 

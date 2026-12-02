@@ -21,6 +21,7 @@ from openedx_authz.api.custom_roles import (
     remove_custom_role,
     slugify_role_name,
     update_custom_role,
+    validate_custom_role_name,
 )
 from openedx_authz.api.data import RoleData, ScopeData, SubjectData
 from openedx_authz.api.exceptions import (
@@ -37,22 +38,30 @@ from openedx_authz.engine.policy import PolicyRow, PolicyStore
 from openedx_authz.engine.schema.pipeline import SchemaPipeline
 from openedx_authz.models.core import ExtendedCasbinRule
 from openedx_authz.models.engine import PolicyCacheControl
-from openedx_authz.models.schema import AuthzPermissionDefinition, AuthzRoleDefinition, AuthzRolePermission
+from openedx_authz.models.schema import (
+    AuthzPermissionCategory,
+    AuthzPermissionDefinition,
+    AuthzRoleDefinition,
+    AuthzRolePermission,
+)
 from openedx_authz.tests.test_utils import (
     AuthzEnforcerTestMixin,
     make_action_key,
     make_library_key,
     make_role_key,
     make_user_key,
+    role_ids_matched_ignoring_case,
 )
 
 VIEW_LIBRARY = "content_libraries.view_library"
 EDIT_LIBRARY_CONTENT = "content_libraries.edit_library_content"
+VIEW_LIBRARY_TEAM = "content_libraries.view_library_team"
 VIEW_COURSE = "courses.view_course"
 HIDDEN_CATEGORY_PERMISSION = "courses.legacy_beta_tester_permissions"
 LIBRARY_SCOPE_TYPE = "lib"
 COURSE_SCOPE_TYPE = "course-v1"
 LIBRARY = make_library_key("lib:UnitTest:designer")
+CUSTOM_DESIGNER_VARIANT = "custom_DESIGNER"
 ALICE = make_user_key("alice")
 
 User = get_user_model()
@@ -153,6 +162,15 @@ class CustomRoleTestCase(AuthzEnforcerTestMixin, TestCase):
         """The ``p`` rows stored in the database for a role."""
         return CasbinRule.objects.filter(ptype="p", v0=make_role_key(role_id))
 
+    @staticmethod
+    def hide_permission(permission: str, *, whole_category: bool) -> None:
+        """Hide the stored permission, or the whole category it belongs to, as a schema change would."""
+        definitions = AuthzPermissionDefinition.objects.with_identifiers([permission])
+        if whole_category:
+            AuthzPermissionCategory.objects.filter(permissions__in=definitions).update(hidden=True)
+        else:
+            definitions.update(hidden=True)
+
 
 @ddt
 class TestCreateCustomRole(CustomRoleTestCase):
@@ -211,6 +229,13 @@ class TestCreateCustomRole(CustomRoleTestCase):
         role.refresh_from_db()
         self.assertEqual(role.display_name, "Designer")
         self.assertEqual(role.role_id, "custom_designer")
+
+    def test_name_is_stored_in_nfc_form(self):
+        """A name typed with a decomposed accent is stored with the composed character."""
+        role = self.create_role("Cafe\u0301 Designer")
+
+        role.refresh_from_db()
+        self.assertEqual(role.display_name, "Caf\u00e9 Designer")
 
     def test_name_that_converts_to_a_taken_id_gets_a_new_id(self):
         """Two different names that convert to the same ID get the next free ID."""
@@ -324,6 +349,71 @@ class TestCreateCustomRole(CustomRoleTestCase):
 
 
 @ddt
+class TestValidateCustomRoleName(CustomRoleTestCase):
+    """Checking a name applies the rules of create and writes nothing."""
+
+    def test_free_name_is_returned_as_it_would_be_stored(self):
+        """A free name comes back without surrounding whitespace and no role is created."""
+        policy_before = self.enforcer.get_policy()
+
+        self.assertEqual(validate_custom_role_name("  Designer "), "Designer")
+
+        self.assertFalse(AuthzRoleDefinition.objects.user_defined().exists())
+        self.assertEqual(self.enforcer.get_policy(), policy_before)
+
+    @data("Designer", "DESIGNER", " designer ", "Library Admin", "library admin")
+    def test_name_taken_by_an_active_role_is_rejected(self, display_name):
+        """A name used by another role, custom or static by its stored name, is taken ignoring case and whitespace."""
+        self.create_role("Designer")
+
+        with self.assertRaises(CustomRoleNameTakenError):
+            validate_custom_role_name(display_name)
+
+    def test_name_of_a_removed_role_is_free(self):
+        """A removed role gives its name back, as it does for create."""
+        role = self.create_role("Designer")
+        remove_custom_role(role.role_id)
+
+        self.assertEqual(validate_custom_role_name("Designer"), "Designer")
+
+    @data("", "   ", "x" * 256, None)
+    def test_invalid_name_is_rejected(self, display_name):
+        """A blank, too long or non-string name is invalid, the same as on create."""
+        with self.assertRaises(InvalidCustomRoleError):
+            validate_custom_role_name(display_name)
+
+    @data("\u200b", " \u200b ", "\u200d", "\u2060", "\ufeff", "\u200c\u200d\u00a0")
+    def test_name_without_visible_characters_is_blank(self, display_name):
+        """A name made only of invisible characters, which ``str.strip`` keeps, is blank."""
+        with self.assertRaisesRegex(InvalidCustomRoleError, "blank"):
+            validate_custom_role_name(display_name)
+
+    @data("Desi\u200bgner", "Designer\u200b", "\u2060Designer", "Desi\ufeffgner")
+    def test_name_with_a_zero_width_space_is_rejected(self, display_name):
+        """A zero-width space would let a name that looks like a taken one be stored."""
+        self.create_role("Designer")
+
+        with self.assertRaisesRegex(InvalidCustomRoleError, "zero-width"):
+            validate_custom_role_name(display_name)
+
+    @data("\U0001f469\u200d\U0001f4bb Developers", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645")
+    def test_name_with_joiners_is_free(self, display_name):
+        """ZWJ in emoji sequences and ZWNJ in languages such as Persian are part of the name."""
+        self.assertEqual(validate_custom_role_name(display_name), display_name)
+
+    def test_name_taken_in_another_normal_form_is_rejected(self):
+        """A decomposed accent matches the same name stored with the composed character."""
+        self.create_role("Caf\u00e9 Designer")
+
+        with self.assertRaises(CustomRoleNameTakenError):
+            validate_custom_role_name("Cafe\u0301 Designer")
+
+    def test_name_at_the_maximum_length_is_free(self):
+        """The length limit is inclusive, so a name that fills the column can be used."""
+        self.assertEqual(validate_custom_role_name("x" * 255), "x" * 255)
+
+
+@ddt
 class TestUpdateCustomRole(CustomRoleTestCase):
     """Editing a role changes only what differs and reaches its holders at once."""
 
@@ -332,17 +422,17 @@ class TestUpdateCustomRole(CustomRoleTestCase):
         role = self.create_role(permissions=[VIEW_LIBRARY])
         self.assign(role)
 
-        update_custom_role(role.role_id, permissions=[EDIT_LIBRARY_CONTENT])
+        update_custom_role(role.role_id, permissions=[VIEW_LIBRARY_TEAM])
 
-        self.assertTrue(self.is_allowed(EDIT_LIBRARY_CONTENT))
+        self.assertTrue(self.is_allowed(VIEW_LIBRARY_TEAM))
         self.assertFalse(self.is_allowed(VIEW_LIBRARY))
         self.assertEqual(
             list(AuthzRolePermission.objects.filter(role=role).values_list("permission__name", flat=True)),
-            ["edit_library_content"],
+            ["view_library_team"],
         )
         self.assertEqual(
             list(self.stored_policy_rows(role.role_id).values_list("v1", flat=True)),
-            [make_action_key(EDIT_LIBRARY_CONTENT)],
+            [make_action_key(VIEW_LIBRARY_TEAM)],
         )
 
     def test_kept_permissions_keep_their_grants(self):
@@ -410,6 +500,44 @@ class TestUpdateCustomRole(CustomRoleTestCase):
             ["view_course"],
         )
 
+    @data(False, True)
+    def test_permission_hidden_after_granting_is_kept(self, whole_category):
+        """Replacing the permissions keeps a grant hidden after the role got it and drops the visible ones left out.
+
+        The hidden permission is in a different category from the others, so hiding its category
+        leaves them visible. None of the permissions depend on another, so each check reflects
+        only its own grant.
+        """
+        role = self.create_role(permissions=[VIEW_LIBRARY_TEAM, EDIT_LIBRARY_CONTENT])
+        self.assign(role)
+        self.hide_permission(VIEW_LIBRARY_TEAM, whole_category=whole_category)
+
+        update_custom_role(role.role_id, permissions=[VIEW_LIBRARY])
+
+        self.assertTrue(self.is_allowed(VIEW_LIBRARY_TEAM))
+        self.assertTrue(self.is_allowed(VIEW_LIBRARY))
+        self.assertFalse(self.is_allowed(EDIT_LIBRARY_CONTENT))
+        self.assertCountEqual(
+            AuthzRolePermission.objects.filter(role=role).values_list("permission__name", flat=True),
+            ["view_library_team", "view_library"],
+        )
+        self.assertCountEqual(
+            self.stored_policy_rows(role.role_id).values_list("v1", flat=True),
+            [make_action_key(VIEW_LIBRARY_TEAM), make_action_key(VIEW_LIBRARY)],
+        )
+
+    def test_permission_hidden_after_granting_cannot_be_sent(self):
+        """Sending a hidden permission is rejected even when the role already grants it, and nothing changes."""
+        role = self.create_role(permissions=[VIEW_LIBRARY, EDIT_LIBRARY_CONTENT])
+        self.hide_permission(EDIT_LIBRARY_CONTENT, whole_category=False)
+        policy_before = self.enforcer.get_policy()
+
+        with self.assertRaisesRegex(InvalidCustomRoleError, EDIT_LIBRARY_CONTENT):
+            update_custom_role(role.role_id, permissions=[EDIT_LIBRARY_CONTENT])
+
+        self.assertEqual(self.enforcer.get_policy(), policy_before)
+        self.assertEqual(AuthzRolePermission.objects.filter(role=role).count(), 2)
+
     def test_description_that_is_not_a_string_is_rejected(self):
         """A non-string description raises instead of reaching the database, and the role keeps its description."""
         role = create_custom_role("Designer", "Original", LIBRARY_SCOPE_TYPE, [VIEW_LIBRARY])
@@ -444,7 +572,17 @@ class TestUpdateCustomRole(CustomRoleTestCase):
         with self.assertRaises(CustomRoleNotFoundError):
             update_custom_role(role.role_id, description="x")
 
+    def test_other_spelling_of_the_id_is_not_found(self):
+        """An ID that the database matches ignoring case is not the role's ID, so nothing changes."""
+        role = self.create_role()
 
+        with role_ids_matched_ignoring_case(), self.assertRaises(CustomRoleNotFoundError):
+            update_custom_role(CUSTOM_DESIGNER_VARIANT, description="x")
+
+        self.assertEqual(AuthzRoleDefinition.objects.get(pk=role.pk).description, "")
+
+
+@ddt
 class TestRemoveCustomRole(CustomRoleTestCase):
     """Removing a role keeps its ID reserved and removes everything that grants access."""
 
@@ -536,6 +674,18 @@ class TestRemoveCustomRole(CustomRoleTestCase):
         with self.assertRaises(CustomRoleNotFoundError):
             remove_custom_role(role.role_id)
 
+    @data(False, True)
+    def test_other_spelling_of_the_id_is_not_found(self, delete_assignments):
+        """An ID that the database matches ignoring case leaves the role and its assignment in place."""
+        role = self.create_role()
+        self.assign(role)
+
+        with role_ids_matched_ignoring_case(), self.assertRaises(CustomRoleNotFoundError):
+            remove_custom_role(CUSTOM_DESIGNER_VARIANT, delete_assignments=delete_assignments)
+
+        self.assertIsNone(AuthzRoleDefinition.objects.get(pk=role.pk).removed_at)
+        self.assertTrue(self.is_allowed(VIEW_LIBRARY))
+
     def test_failure_during_removal_rolls_everything_back(self):
         """A failure after the assignment and one grant are deleted restores every row and sends no event."""
         role = self.create_role(permissions=[VIEW_LIBRARY, EDIT_LIBRARY_CONTENT])
@@ -601,6 +751,19 @@ class TestAssignCustomRole(CustomRoleTestCase):
             )
 
         self.assertFalse(CasbinRule.objects.filter(ptype="g", v1=make_role_key("custom_missing")).exists())
+
+    def test_other_spelling_of_the_id_cannot_be_assigned(self):
+        """An ID that the database matches ignoring case is rejected, so no assignment is left without a role."""
+        self.create_role()
+
+        with role_ids_matched_ignoring_case(), self.assertRaises(CustomRoleNotFoundError):
+            assign_role_to_subject_in_scope(
+                SubjectData(namespaced_key=ALICE),
+                RoleData(external_key=CUSTOM_DESIGNER_VARIANT),
+                ScopeData(namespaced_key=LIBRARY),
+            )
+
+        self.assertFalse(CasbinRule.objects.filter(ptype="g", v1=make_role_key(CUSTOM_DESIGNER_VARIANT)).exists())
 
     def test_custom_role_assignment_takes_the_policy_write_lock(self):
         """Assigning a custom role holds the same lock as removing it."""

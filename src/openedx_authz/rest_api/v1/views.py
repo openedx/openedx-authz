@@ -28,22 +28,38 @@ from openedx_authz.authz import (
     VIEW_LIBRARY,
 )
 from openedx_authz.filters import PermissionValidationRequested, RoleAssignmentRequested, RoleRemovalRequested
-from openedx_authz.rest_api.data import RoleOperationError, RoleOperationStatus
+from openedx_authz.rest_api.data import (
+    RoleNameUnavailableReason,
+    RoleOperationError,
+    RoleOperationStatus,
+    RoleRemovalAssignmentsAction,
+)
 from openedx_authz.rest_api.decorators import authz_permissions, view_auth_classes
 from openedx_authz.rest_api.utils import filter_users, sort_users
 from openedx_authz.rest_api.v1.admin_console.filters import RoleOrderingFilter, RoleSearchFilter
 from openedx_authz.rest_api.v1.paginators import AuthZAPIViewPagination
-from openedx_authz.rest_api.v1.permissions import AnyScopePermission, DynamicScopePermission, ScopeTypePermission
+from openedx_authz.rest_api.v1.permissions import (
+    AnyScopePermission,
+    DynamicScopePermission,
+    PrivilegedWritePermission,
+    RoleScopeTypePermission,
+    ScopeTypePermission,
+)
 from openedx_authz.rest_api.v1.serializers import (
     AddUsersToRoleWithScopeSerializer,
+    CreateCustomRoleSerializer,
     ListRolesQuerySerializer,
     ListUsersInRoleWithScopeSerializer,
     PermissionValidationResponseSerializer,
     PermissionValidationSerializer,
+    RemoveCustomRoleQuerySerializer,
     RemoveUsersFromRoleWithScopeSerializer,
     RoleCatalogMetaSerializer,
     RoleCatalogResponseSerializer,
     RoleCatalogRoleSerializer,
+    RoleNameValidationResponseSerializer,
+    RoleNameValidationSerializer,
+    UpdateCustomRoleSerializer,
     UserRoleAssignmentSerializer,
     UserValidationAPIViewResponseSerializer,
     UserValidationAPIViewSerializer,
@@ -57,6 +73,33 @@ User = get_user_model()
 # Admin roles a user may not remove from itself, so a scope is not left without an
 # admin by accident. Another user who can manage the team can still revoke them.
 SELF_PROTECTED_ROLES = (LIBRARY_ADMIN.external_key, COURSE_ADMIN.external_key)
+
+
+def get_role_entry(role_id: str, username: str) -> dict:
+    """Return one role in the format of a role list item, as the role endpoints respond with it.
+
+    Args:
+        role_id (str): The role identifier.
+        username (str): The caller, whose visible assignments make up ``user_count``.
+
+    Returns:
+        dict: The catalog entry of the role with its ``user_count``.
+    """
+    return add_user_count(api.get_role_catalog_entry(role_id), username)
+
+
+def add_user_count(role_entry: dict, username: str) -> dict:
+    """Return the catalog entry of a role with the ``user_count`` the caller can view.
+
+    Args:
+        role_entry (dict): The catalog entry of the role.
+        username (str): The caller, whose visible assignments make up ``user_count``.
+
+    Returns:
+        dict: A copy of the entry with its ``user_count``.
+    """
+    user_counts = api.get_visible_role_user_counts(role_entry["scope_types"], username)
+    return {**role_entry, "user_count": user_counts.get(role_entry["role"], 0)}
 
 
 @view_auth_classes()
@@ -416,6 +459,7 @@ class RoleListView(APIView):
     **Endpoints**
 
     - GET: Retrieve the catalog for one or more scope types
+    - POST: Create a custom role (ADR 0036)
 
     **Query Parameters**
 
@@ -434,15 +478,28 @@ class RoleListView(APIView):
     - count, next, previous: Pagination of the roles, after search and filtering
     - scope_types: The requested scope types (``course-v1``, ``lib``)
     - categories: Categories used by the permissions (id, display_name, description, icon)
-    - permissions: Permissions of the scope types (id, display_name, description, icon, category_id, scope_types)
+    - permissions: Permissions of the scope types (id, display_name, description, icon, category_id, scope_types,
+      depends_on and all_depends_on). ``depends_on`` lists the ids of its direct dependencies and ``all_depends_on``
+      the ids of its direct and indirect dependencies, both sorted
     - results: Roles, each with role, display_name, description, icon, definition_kind, permissions
       (ids of entries of ``permissions``), scope_types (requested scope types in which the role has grants),
       user_count (distinct active users with the role in the scopes of those types the caller can view)
       and updated_at (when a custom role last changed; null for static roles)
 
+    **Request Body (POST)**
+
+    - display_name (Required): Unique among the roles that have not been removed, ignoring case
+    - description (Optional): Free text, which may be empty
+    - scope_types (Required): The role's resource type, as a one-item list: ``["course-v1"]`` or ``["lib"]``
+    - permissions (Required): Ids of at least one permission that supports the resource type
+
+    POST returns 201 with the new role, in the format of an item of ``results``. A taken display
+    name returns 409; any other invalid request returns 400.
+
     **Authentication and Permissions**
 
     - Requires authenticated user.
+    - POST requires a staff user or a superuser.
     - ``course-v1`` requires ``courses.view_course_team`` in any scope.
     - ``lib`` requires ``content_libraries.view_library_team`` in any scope.
     - The user must hold the permission of each requested scope type.
@@ -452,11 +509,14 @@ class RoleListView(APIView):
     GET /api/authz/v1/roles/?scope_types=course-v1&page=1&page_size=10
 
     GET /api/authz/v1/roles/?scope_types=course-v1,lib&search=admin&sort_by=user_count&order=desc
+
+    POST /api/authz/v1/roles/ {"display_name": "Course Designer", "scope_types": ["course-v1"],
+    "permissions": ["courses.view_course"]}
     """
 
     pagination_class = AuthZAPIViewPagination
     filter_backends = [RoleSearchFilter, RoleOrderingFilter]
-    permission_classes = [ScopeTypePermission]
+    permission_classes = [ScopeTypePermission, PrivilegedWritePermission]
     # Set by ``get`` from ``ListRolesQuerySerializer`` and read by the filter backends.
     validated_query_params: dict | None = None
 
@@ -517,6 +577,235 @@ class RoleListView(APIView):
             ).data
         )
         return response
+
+    @apidocs.schema(
+        body=CreateCustomRoleSerializer,
+        responses={
+            status.HTTP_201_CREATED: RoleCatalogRoleSerializer,
+            status.HTTP_400_BAD_REQUEST: "The request data is invalid",
+            status.HTTP_401_UNAUTHORIZED: "The user is not authenticated",
+            status.HTTP_403_FORBIDDEN: "The user is neither staff nor a superuser",
+            status.HTTP_409_CONFLICT: "Another role already uses the display name",
+        },
+    )
+    def post(self, request: HttpRequest) -> Response:
+        """Create a custom role that grants existing permissions in one resource type (ADR 0036)."""
+        serializer = CreateCustomRoleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            role = api.create_custom_role(
+                display_name=serializer.validated_data["display_name"],
+                description=serializer.validated_data["description"],
+                scope_type=serializer.validated_data["scope_types"][0],
+                permissions=serializer.validated_data["permissions"],
+            )
+        except api.InvalidCustomRoleError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except api.CustomRoleNameTakenError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_409_CONFLICT)
+        role_entry = get_role_entry(role.role_id, request.user.username)
+        return Response(RoleCatalogRoleSerializer(role_entry).data, status=status.HTTP_201_CREATED)
+
+
+@view_auth_classes()
+class RoleDetailView(APIView):
+    """API view for reading one role, and editing or removing one custom role (ADR 0036).
+
+    **Endpoints**
+
+    - GET: Retrieve one role, static or custom
+    - PATCH: Change the description or the permissions of a custom role
+    - DELETE: Remove a custom role
+
+    **Path Parameters**
+
+    - role_id (Required): The ``role`` field of the role, e.g. ``custom_library_designer``
+
+    **Request Body (PATCH)**
+
+    - description (Optional): Free text, which may be empty
+    - permissions (Optional): Ids of at least one permission that supports the role's resource type.
+      Replaces the visible permissions. Hidden permissions the role already grants are kept.
+
+    At least one of the fields is required. ``display_name`` and ``scope_types`` cannot change, and
+    a request that sends either one returns 400.
+
+    **Query Parameters (DELETE)**
+
+    - assignments (Optional): ``revoke`` to delete the assignments of the role with it. Required
+      when the role has assignments; without it, such a role is not removed and the response is 409.
+
+    **Response Format**
+
+    GET and PATCH return the role, in the format of an item of the ``results`` of
+    ``GET /api/authz/v1/roles/``. DELETE returns no content.
+
+    **Authentication and Permissions**
+
+    - Requires authenticated user.
+    - GET requires the permission to list the roles of one of the role's resource types
+      (``courses.view_course_team`` or ``content_libraries.view_library_team``), as for
+      ``GET /api/authz/v1/roles/``.
+    - PATCH and DELETE require a staff user or a superuser.
+
+    **Example Requests**
+
+    GET /api/authz/v1/roles/custom_library_designer/
+
+    PATCH /api/authz/v1/roles/custom_library_designer/ {"permissions": ["content_libraries.view_library"]}
+
+    DELETE /api/authz/v1/roles/custom_library_designer/?assignments=revoke
+    """
+
+    permission_classes = [PrivilegedWritePermission, RoleScopeTypePermission]
+
+    @apidocs.schema(
+        responses={
+            status.HTTP_200_OK: RoleCatalogRoleSerializer,
+            status.HTTP_401_UNAUTHORIZED: "The user is not authenticated",
+            status.HTTP_403_FORBIDDEN: "The user cannot list the roles of the role's resource type",
+            status.HTTP_404_NOT_FOUND: "There is no such role, or it was removed",
+        },
+    )
+    def get(self, request: HttpRequest, role_id: str) -> Response:
+        """Retrieve one role, static or custom."""
+        try:
+            role_entry = api.get_role_catalog_entry(role_id)
+        except api.RoleNotFoundError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        self.check_object_permissions(request, role_entry)
+        role_entry = add_user_count(role_entry, request.user.username)
+        return Response(RoleCatalogRoleSerializer(role_entry).data, status=status.HTTP_200_OK)
+
+    @apidocs.schema(
+        body=UpdateCustomRoleSerializer,
+        responses={
+            status.HTTP_200_OK: RoleCatalogRoleSerializer,
+            status.HTTP_400_BAD_REQUEST: "The request data is invalid, or the role is a static role",
+            status.HTTP_401_UNAUTHORIZED: "The user is not authenticated",
+            status.HTTP_403_FORBIDDEN: "The user is neither staff nor a superuser",
+            status.HTTP_404_NOT_FOUND: "There is no such role, or it was removed",
+        },
+    )
+    def patch(self, request: HttpRequest, role_id: str) -> Response:
+        """Change the description or the permissions of a custom role."""
+        serializer = UpdateCustomRoleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            api.update_custom_role(role_id, **serializer.validated_data)
+        except api.CustomRoleNotFoundError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except (api.InvalidCustomRoleError, api.StaticRoleError) as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        role_entry = get_role_entry(role_id, request.user.username)
+        return Response(RoleCatalogRoleSerializer(role_entry).data, status=status.HTTP_200_OK)
+
+    @apidocs.schema(
+        parameters=[
+            apidocs.query_parameter(
+                "assignments",
+                str,
+                description="`revoke` to delete the assignments of the role with it. Required when the role "
+                "has assignments",
+            ),
+        ],
+        responses={
+            status.HTTP_204_NO_CONTENT: "The role was removed",
+            status.HTTP_400_BAD_REQUEST: "The query parameters are invalid, or the role is a static role",
+            status.HTTP_401_UNAUTHORIZED: "The user is not authenticated",
+            status.HTTP_403_FORBIDDEN: "The user is neither staff nor a superuser",
+            status.HTTP_404_NOT_FOUND: "There is no such role, or it was removed",
+            status.HTTP_409_CONFLICT: "The role has assignments and `assignments=revoke` was not given",
+        },
+    )
+    def delete(self, request: HttpRequest, role_id: str) -> Response:
+        """Remove a custom role, and its assignments if the request confirms it."""
+        query_serializer = RemoveCustomRoleQuerySerializer(data=request.query_params)
+        query_serializer.is_valid(raise_exception=True)
+        delete_assignments = query_serializer.validated_data["assignments"] == RoleRemovalAssignmentsAction.REVOKE
+        try:
+            api.remove_custom_role(role_id, delete_assignments=delete_assignments)
+        except api.CustomRoleNotFoundError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_404_NOT_FOUND)
+        except api.StaticRoleError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except api.CustomRoleHasAssignmentsError as exc:
+            return Response(data={"message": str(exc)}, status=status.HTTP_409_CONFLICT)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@view_auth_classes()
+class RoleNameValidationView(APIView):
+    """API view for checking whether a new custom role can use a display name (ADR 0036).
+
+    Lets the create wizard report a taken or invalid name on its first step, before the
+    administrator picks permissions. The answer is not a reservation: another role can take the
+    name before the create request, which then returns 409.
+
+    **Endpoints**
+
+    - POST: Check one display name
+
+    **Request Body (POST)**
+
+    - display_name (Required): The name to check. It is compared like
+      ``POST /api/authz/v1/roles/`` compares it: without surrounding whitespace and ignoring case,
+      against every role that has not been removed, static or custom.
+
+    **Response Format (POST)**
+
+    Returns HTTP 200 OK with::
+
+        {
+            "display_name": "Library Designer",
+            "available": false,
+            "reason": "taken",
+            "message": "A role named 'Library Designer' already exists."
+        }
+
+    ``reason`` is ``taken`` when another role uses the name, ``invalid`` when the name is blank or
+    too long, and ``null`` when the name is available.
+
+    **Authentication and Permissions**
+
+    - Requires authenticated user.
+    - Requires a staff user or a superuser, as for creating a custom role.
+
+    **Example Request**
+
+    POST /api/authz/v1/roles/validate-name/ {"display_name": "Library Designer"}
+    """
+
+    permission_classes = [PrivilegedWritePermission]
+
+    @apidocs.schema(
+        body=RoleNameValidationSerializer,
+        responses={
+            status.HTTP_200_OK: RoleNameValidationResponseSerializer,
+            status.HTTP_400_BAD_REQUEST: "The request data is invalid",
+            status.HTTP_401_UNAUTHORIZED: "The user is not authenticated",
+            status.HTTP_403_FORBIDDEN: "The user is neither staff nor a superuser",
+        },
+    )
+    def post(self, request: HttpRequest) -> Response:
+        """Report whether a new custom role can use the display name, and why not."""
+        serializer = RoleNameValidationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        display_name = serializer.validated_data["display_name"]
+        reason, message = None, None
+        try:
+            api.validate_custom_role_name(display_name)
+        except api.CustomRoleNameTakenError as exc:
+            reason, message = RoleNameUnavailableReason.TAKEN, str(exc)
+        except api.InvalidCustomRoleError as exc:
+            reason, message = RoleNameUnavailableReason.INVALID, str(exc)
+        response_data = {
+            "display_name": display_name,
+            "available": reason is None,
+            "reason": reason,
+            "message": message,
+        }
+        return Response(RoleNameValidationResponseSerializer(response_data).data, status=status.HTTP_200_OK)
 
 
 @view_auth_classes()

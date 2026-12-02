@@ -5,9 +5,16 @@ from rest_framework import serializers
 
 from openedx_authz import api
 from openedx_authz.api.data import GLOBAL_SCOPE_WILDCARD, DefinitionKind
-from openedx_authz.rest_api.data import RoleSortField, ScopesTypeField, SortField, SortOrder
+from openedx_authz.rest_api.data import (
+    RoleNameUnavailableReason,
+    RoleRemovalAssignmentsAction,
+    RoleSortField,
+    ScopesTypeField,
+    SortField,
+    SortOrder,
+)
 from openedx_authz.rest_api.utils import get_generic_scope, parse_scope_types
-from openedx_authz.rest_api.v1.fields import CommaSeparatedListField, LowercaseCharField
+from openedx_authz.rest_api.v1.fields import CommaSeparatedListField, LowercaseCharField, StrictCharField
 
 User = get_user_model()
 
@@ -232,6 +239,87 @@ class ListRolesQuerySerializer(serializers.Serializer):  # pylint: disable=abstr
         return scope_types
 
 
+class CreateCustomRoleSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Serializer for the request body that creates a custom role (ADR 0036).
+
+    Only the shape of the request is checked here, along with a name that is not blank once
+    trimmed. The name, the permissions and their support for the resource type are validated by
+    ``api.create_custom_role``, so the rules live in one place.
+    """
+
+    display_name = StrictCharField()
+    description = serializers.CharField(required=False, default="", allow_blank=True)
+    scope_types = serializers.ListField(
+        child=serializers.ChoiceField(choices=ScopesTypeField.values()),
+        min_length=1,
+        max_length=1,
+    )
+    permissions = serializers.ListField(child=serializers.CharField())
+
+
+class UpdateCustomRoleSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Serializer for the request body that edits a custom role (ADR 0036).
+
+    Only the fields that were sent end up in ``validated_data``. The name and the resource type
+    cannot change after creation, so a request that sends either one is rejected. Whether anything
+    was sent, and the permissions themselves, are validated by ``api.update_custom_role``.
+    """
+
+    FIXED_FIELDS = ("display_name", "scope_types")
+
+    description = serializers.CharField(required=False, allow_blank=True)
+    permissions = serializers.ListField(child=serializers.CharField(), required=False)
+
+    def validate(self, attrs: dict) -> dict:
+        """Reject the fields that cannot change after the role is created.
+
+        Raises:
+            serializers.ValidationError: If the request sends ``display_name`` or ``scope_types``.
+        """
+        sent = [field for field in self.FIXED_FIELDS if field in self.initial_data]
+        if sent:
+            raise serializers.ValidationError({field: "This field cannot be changed." for field in sent})
+        return attrs
+
+
+class RoleNameValidationSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Serializer for the request body that checks a custom role name (ADR 0036).
+
+    Blank values and surrounding whitespace are kept, so ``api.validate_custom_role_name`` decides
+    whether the name is usable and the answer matches what create would do.
+    """
+
+    display_name = StrictCharField(allow_blank=True, trim_whitespace=False)
+
+
+class RoleNameValidationResponseSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Serializer for whether a new custom role can use a display name, and why not."""
+
+    display_name = serializers.CharField(help_text="The name as it was sent")
+    available = serializers.BooleanField(help_text="Whether a new custom role can use the name")
+    reason = serializers.ChoiceField(
+        choices=RoleNameUnavailableReason.values(),
+        allow_null=True,
+        help_text="Why the name cannot be used, or null when it can",
+    )
+    message = serializers.CharField(allow_null=True, help_text="A description of the problem, or null")
+
+
+class RemoveCustomRoleQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Serializer for the query parameters of the request that removes a custom role (ADR 0036).
+
+    ``assignments=revoke`` confirms that the assignments of the role are deleted with it. Whether
+    the role has assignments, and so whether the confirmation is required, is decided by
+    ``api.remove_custom_role``.
+    """
+
+    assignments = serializers.ChoiceField(
+        required=False,
+        choices=[(e.value, e.name) for e in RoleRemovalAssignmentsAction],
+        default=None,
+    )
+
+
 class RoleCatalogCategorySerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """A permission category of the role catalog."""
 
@@ -250,6 +338,8 @@ class RoleCatalogPermissionSerializer(serializers.Serializer):  # pylint: disabl
     icon = serializers.CharField(allow_null=True)
     category_id = serializers.CharField(source="category.category_id", allow_null=True)
     scope_types = serializers.ListField(child=serializers.CharField(), source="scopes")
+    depends_on = serializers.ListField(child=serializers.CharField())
+    all_depends_on = serializers.ListField(child=serializers.CharField())
 
 
 class RoleCatalogRoleSerializer(serializers.Serializer):  # pylint: disable=abstract-method

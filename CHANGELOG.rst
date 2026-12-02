@@ -40,12 +40,64 @@ Added
   be used by another role that has not been removed, ignoring case, and custom roles cannot grant
   hidden permissions or permissions in hidden categories. The errors these operations raise are in
   ``openedx_authz.api.exceptions``.
+* Added ``POST /api/authz/v1/roles/`` to create a custom role for one resource type (ADR 0036).
+  Only staff and superusers can call it. A display name used by another role returns 409, and any
+  other invalid request returns 400. It returns the new role in the format of the role list.
+  Permission dependencies are not checked yet; that check needs dependencies stored in the schema.
+* Added ``PATCH /api/authz/v1/roles/<role_id>/`` to change the description or the permissions of a
+  custom role (ADR 0036). ``permissions`` replaces the visible permissions; hidden permissions the
+  role already grants are kept (ADR 0038). Only staff and superusers can call it. Sending
+  ``display_name`` or ``scope_types``, or editing a static role, returns 400, and a role that does
+  not exist or was removed returns 404. It returns the role in the format of the role list.
+  Permission dependencies are not checked yet, as for create.
+* Added ``GET /api/authz/v1/roles/<role_id>/`` to read one role, static or custom, in the format
+  of the role list (ADR 0036). The caller needs the permission to list the roles of one of the
+  role's resource types (``courses.view_course_team`` or ``content_libraries.view_library_team``);
+  staff and superusers always pass. A role that does not exist or was removed returns 404.
+* Added ``DELETE /api/authz/v1/roles/<role_id>/`` to remove a custom role (ADR 0036). Only staff
+  and superusers can call it. A role that has assignments is removed only with
+  ``assignments=revoke``, which deletes them too; without it the response is 409 and nothing is
+  removed. Any other ``assignments`` value, or removing a static role, returns 400, and a role that
+  does not exist or was removed returns 404. It returns 204.
+* Added ``POST /api/authz/v1/roles/validate-name/`` to check whether a new custom role can use a
+  display name before it is created (ADR 0036). Only staff and superusers can call it. It returns
+  200 with ``available`` and, when the name cannot be used, a ``reason`` (``taken`` or
+  ``invalid``) and a ``message``. The check is not a reservation; create checks the name again.
+  Added ``validate_custom_role_name`` to the public API, which applies the same name rules as
+  ``create_custom_role`` without writing anything.
+  Both this endpoint and ``POST /api/authz/v1/roles/`` return 400 for a ``display_name`` that is
+  not a string, such as a number, instead of converting it.
+  Custom role names are now stored in Unicode NFC form. A name made only of invisible characters
+  is blank, and a name with a zero-width space (U+200B), word joiner (U+2060) or U+FEFF is
+  rejected, on both create and this endpoint.
+* Added ``get_role_catalog_entry`` to the public API, which returns one role in the format of the
+  role catalog and raises the new ``RoleNotFoundError`` for a role that is not in the catalog. The
+  role catalog now returns ``updated_at`` for custom roles.
 * ``assign_role_to_subject_in_scope`` now raises ``CustomRoleNotFoundError`` for a custom role that
   does not exist or was removed. It assigns custom roles under the same lock as removing them, so
   an assignment cannot outlive a concurrent removal. Static role assignments are unchanged.
 * Added ``scope_display_name`` and ``org_display_name`` to each result of the
   ``/api/authz/v1/assignments/`` endpoint. Unresolvable scopes and orgs, such as glob scopes or
   deleted resources, return an empty string.
+* Added authorization schema version ``1.1``, with its own ``authz-schema-v1.1.json``. It adds an
+  optional ``depends_on`` list to permissions (ADR 0034). Files of versions ``1.0`` and ``1.1`` can
+  be loaded together. Validation rejects unknown dependencies, dependency cycles, dependencies that
+  do not support the dependent permission's scopes, visible permissions that depend on hidden
+  ones, and roles that grant a permission without all of its dependencies.
+* Permission dependencies are stored in a new definition table, in migration
+  ``0015_authzpermissiondependency``, and rendered as one Casbin ``g2`` row each (ADR 0034).
+  ``load_authz_schema`` adds and removes these rows with the ``p`` rows, keeps existing rows that
+  match, leaves ``g2`` rows that no schema declares in place, and lists the ``g2`` changes in its
+  report.
+* The content library permissions now use schema version ``1.1`` and declare the dependencies that
+  ``authz.policy`` held before the static schema, so new installations get the library ``g2`` rows
+  again. Installations that loaded ``authz.policy`` keep their rows unchanged. A schema file outside
+  this package that redefines a content library permission must remove that definition, or declare
+  the same ``depends_on`` in a ``1.1`` file; otherwise ``load_authz_schema`` reports a conflicting
+  permission definition.
+* Each permission in the role catalog (``GET /api/authz/v1/roles/``) now lists its direct
+  dependencies in ``depends_on`` and its direct and indirect dependencies in ``all_depends_on``,
+  both sorted by ID (ADR 0034, ADR 0036). The catalog still uses a constant number of queries.
 * Added an optional ``hidden`` flag to permission categories and permissions in the authorization
   schema. Hidden permissions, and the permissions of hidden categories, are left out of the
   role and permission catalog, including each role's permission list, but keep their role grants
@@ -101,10 +153,32 @@ Added
   number of distinct active users with the role in the scopes of the requested types that the
   caller can view. ``updated_at`` is ``null`` for static roles.
 * Added ``get_visible_role_user_counts`` to the public API to count those users.
+* Added the ``courses.manage_bulk_learner_grading`` permission for using grading tools on all
+  learners, granted to Course Admin only.
+* Added the ``courses.view_learner_course_status`` permission for viewing a learner's course
+  status in the Instructor Dashboard, granted to Course Admin and Course Staff.
 
 Changed
 ========
 
+* **Breaking**: The Instructor Dashboard permissions now declare dependencies (ADR 0034).
+  ``courses.manage_learner_grading`` and ``courses.manage_learner_extensions`` depend on
+  ``courses.view_learner_course_status``, ``courses.manage_bulk_learner_grading`` depends on
+  ``courses.manage_learner_grading``, and ``courses.view_gradebook`` depends on
+  ``courses.view_course_info``. A role in a schema file outside this package that grants one of these
+  permissions without its direct and indirect dependencies now fails validation in
+  ``load_authz_schema``, even if the file declares ``schema_version: "1.0"``. To migrate, add the
+  missing dependencies to the ``permissions`` of each affected role, or to its ``add_permissions``
+  extension. A file that redefines one of these permissions must also declare the same
+  ``depends_on`` in a ``1.1`` file.
+* **Breaking**: ``courses.manage_learner_grading`` now covers grading tools for individual learners
+  only. Use ``courses.manage_bulk_learner_grading`` for all learners. Course Staff, and custom roles
+  that grant ``courses.manage_learner_grading``, do not get the new permission.
+* ``courses.view_course_info`` now also covers background task status.
+* Updated course permission and category descriptions to match the Roles and Permissions Matrix. The
+  grading permissions are displayed as ``Manage learner grading`` and ``Manage bulk learner
+  grading``. Apart from the changes listed in this release, role grants and permission checks are
+  unchanged.
 * Updated the course permission categories and permissions to match the Roles and Permissions console proposal. ``View course info`` and ``View checklists`` move to ``Course access & content``, ``Export tags`` moves to ``Tags``, and the group configuration permissions move to ``Cohorts & content groups``. The ``course_information`` and ``course_other`` categories are removed. ``Course team & groups``, ``Grading``, ``Advanced & certificates``, and ``Import / export`` are renamed, the category IDs ``course_cohorts``, ``course_team_group``, ``course_grading``, and ``course_advanced_certificates`` become ``course_cohorts_content_groups``, ``course_team``, ``course_grading_settings``, and ``course_advanced_settings_certificates``, and several category and permission descriptions now name Studio and the Instructor Dashboard. ``courses.manage_taxonomies`` is now hidden. Role grants are unchanged.
 * Static roles may declare an empty permission list when ``role_extensions`` contribute their permissions. Permission lists used by extension edits remain non-empty.
 * Built-in Content Library and course authorization definitions now live in capability applets. The compiled authorization schema, the permission constants, and the role keys remain unchanged.
@@ -113,6 +187,9 @@ Changed
   return a 400 validation error, the same as ``/roles/``.
 * The role catalog now lists roles by display name by default, instead of by role identifier.
   Pass ``sort_by`` and ``order`` to choose another order.
+* Replaced the ``OPENEDX_AUTHZ_JSON_SCHEMA`` setting with ``OPENEDX_AUTHZ_JSON_SCHEMAS``, which maps
+  ``schema_version`` values to JSON Schema resources. It overrides only the versions it lists, and
+  the built-in schemas cover the rest. Setting the old name raises ``ImproperlyConfigured``.
 
 Removed
 =======
@@ -128,6 +205,7 @@ Fixed
   conflict regardless of priority, matching schema validation; only ``role_extensions`` are resolved
   by priority. This aligns the compiler with ADR 0031 and removes a path where a higher-priority file
   could silently replace a role's base definition.
+* Migration ``0007_coursescope`` no longer fails with MySQL error 3780 when the platform's course table has a collation other than ``utf8mb4_unicode_ci``, because on MySQL it gives ``course_overview_id`` the collation of the course column it references before creating the foreign key (`#593 <https://github.com/openedx/openedx-authz/issues/593>`_). Databases where an earlier run of ``0007`` failed need the steps in :doc:`Recover From Failed Course Scope Migrations </how-tos/recover-failed-course-scope-migrations>` first.
 
 Changed
 ========
@@ -155,6 +233,10 @@ Fixed
 * ``DELETE /api/authz/v1/roles/users/`` no longer lets a user remove its own ``library_admin`` or
   ``course_admin`` role, matching the admin console. The user is reported in ``errors`` with
   ``cannot_remove_own_admin_role`` and keeps the role; other users in the request are processed.
+* The hidden ``course_limited_staff`` role now grants the Instructor Dashboard permissions that match
+  its legacy access to the Course Info, Enrollments, Grading and Cohorts tabs, so the dashboard no
+  longer denies it access to them. It does not get bulk learner grading, learner extensions or course
+  team permissions. Run ``load_authz_schema`` to apply the new grants.
 
 1.24.0 - 2026-09-14
 *******************

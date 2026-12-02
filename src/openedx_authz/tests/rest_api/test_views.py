@@ -15,6 +15,8 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework import status
+from rest_framework.fields import DateTimeField
+from rest_framework.response import Response
 
 from openedx_authz import api
 from openedx_authz.api.data import (
@@ -24,6 +26,7 @@ from openedx_authz.api.data import (
     OrgCourseOverviewGlobData,
     PlatformContentLibraryGlobData,
     PlatformCourseOverviewGlobData,
+    RoleData,
 )
 from openedx_authz.api.users import assign_role_to_user_in_scope
 from openedx_authz.authz import (
@@ -31,28 +34,37 @@ from openedx_authz.authz import (
     COURSE_AUDITOR,
     COURSE_EDITOR,
     COURSE_STAFF,
+    COURSES_LEGACY_BETA_TESTER_PERMISSIONS,
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_VIEW_COURSE,
+    EDIT_LIBRARY_CONTENT,
     LIBRARY_ADMIN,
     LIBRARY_AUTHOR,
     LIBRARY_CONTRIBUTOR,
     LIBRARY_USER,
     MANAGE_LIBRARY_TEAM,
     VIEW_LIBRARY,
+    VIEW_LIBRARY_TEAM,
 )
 from openedx_authz.engine.enforcer import AuthzEnforcer
 from openedx_authz.models.schema import (
     AuthzPermissionCategory,
     AuthzPermissionDefinition,
+    AuthzPermissionDependency,
     AuthzRoleDefinition,
     AuthzRolePermission,
 )
 from openedx_authz.rest_api.data import RoleOperationError, RoleOperationStatus
 from openedx_authz.rest_api.v1.permissions import AnyScopePermission, DynamicScopePermission
 from openedx_authz.rest_api.v1.views import UserValidationAPIView
-from openedx_authz.tests.rest_api.mixins import ViewTestMixin
+from openedx_authz.tests.rest_api.mixins import CustomRoleViewTestMixin, ViewTestMixin
 from openedx_authz.tests.role_permissions import LIBRARY_ADMIN_PERMISSIONS
-from openedx_authz.tests.test_utils import make_action_key, make_role_key, make_wildcard_key
+from openedx_authz.tests.test_utils import (
+    make_action_key,
+    make_role_key,
+    make_wildcard_key,
+    role_ids_matched_ignoring_case,
+)
 
 User = get_user_model()
 
@@ -1290,6 +1302,7 @@ class TestRoleListView(ViewTestMixin):
             (author, view_course, "course-v1"),
         ]:
             AuthzRolePermission.objects.create(role=role, permission=permission, scope=scope)
+        AuthzPermissionDependency.objects.create(permission=edit_library, depends_on=view_library)
 
     def test_get_roles_catalog(self):
         """Test the catalog returned for a scope type.
@@ -1326,8 +1339,12 @@ class TestRoleListView(ViewTestMixin):
                 "icon": "RemoveRedEye",
                 "category_id": "library_content",
                 "scope_types": ["lib"],
+                "depends_on": [],
+                "all_depends_on": [],
             },
         )
+        self.assertEqual(response.data["permissions"][0]["depends_on"], ["content_libraries.view_library"])
+        self.assertEqual(response.data["permissions"][0]["all_depends_on"], ["content_libraries.view_library"])
         by_role = {r["role"]: r for r in response.data["results"]}
         self.assertEqual(response.data["count"], len(by_role))
         self.assertNotIn(LIBRARY_ADMIN.external_key, by_role)
@@ -1340,6 +1357,33 @@ class TestRoleListView(ViewTestMixin):
         self.assertEqual(by_role[LIBRARY_USER.external_key]["display_name"], "Library User")
         display_names = [r["display_name"] for r in response.data["results"]]
         self.assertEqual(display_names, sorted(display_names, key=str.lower))
+
+    def test_get_roles_lists_direct_and_indirect_dependencies(self):
+        """Each permission lists its direct dependencies apart from all of them.
+
+        Expected result:
+            - ``depends_on`` has only the direct dependency of ``delete_library``
+            - ``all_depends_on`` adds the dependency reached through ``edit_library``
+        """
+        delete_library = AuthzPermissionDefinition.objects.create(
+            namespace="content_libraries", name="delete_library", display_name="Delete library", scopes=["lib"]
+        )
+        AuthzPermissionDependency.objects.create(
+            permission=delete_library,
+            depends_on=AuthzPermissionDefinition.objects.get(namespace="content_libraries", name="edit_library"),
+        )
+
+        response = self.client.get(self.url, {"scope_types": "lib"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_permission = {p["id"]: p for p in response.data["permissions"]}
+        self.assertEqual(
+            by_permission["content_libraries.delete_library"]["depends_on"], ["content_libraries.edit_library"]
+        )
+        self.assertEqual(
+            by_permission["content_libraries.delete_library"]["all_depends_on"],
+            ["content_libraries.edit_library", "content_libraries.view_library"],
+        )
 
     def test_get_roles_permission_without_category(self):
         """A permission without a category is listed with a null category_id.
@@ -1835,6 +1879,1063 @@ class TestRoleListView(ViewTestMixin):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+@ddt
+class TestRoleListViewCreate(CustomRoleViewTestMixin):
+    """Test suite for creating custom roles through RoleListView (ADR 0036)."""
+
+    def setUp(self):
+        """Point the client at the role list."""
+        super().setUp()
+        self.url = reverse("openedx_authz:role-list")
+
+    @staticmethod
+    def role_body(**overrides) -> dict:
+        """Return the body of a valid library role request, with any field replaced by ``overrides``."""
+        body = {
+            "display_name": "Library Designer",
+            "description": "Designs libraries",
+            "scope_types": ["lib"],
+            "permissions": [VIEW_LIBRARY.identifier, EDIT_LIBRARY_CONTENT.identifier],
+        }
+        body.update(overrides)
+        return body
+
+    def post_role(self, **overrides) -> Response:
+        """Send a create request built by ``role_body``."""
+        return self.client.post(self.url, self.role_body(**overrides), format="json")
+
+    def assert_no_custom_role_created(self):
+        """Fail if a rejected request left a custom role behind."""
+        self.assertFalse(AuthzRoleDefinition.objects.user_defined().exists())
+
+    def test_create_returns_the_new_role(self):
+        """Test creating a custom role.
+
+        Expected result:
+            - Returns 201 CREATED with the role in the format of a role list item
+            - The role ID is derived from the name and the role is stored as user defined
+        """
+        response = self.post_role()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        stored = AuthzRoleDefinition.objects.get(role_id="custom_library_designer")
+        self.assertEqual(stored.definition_kind, DefinitionKind.USER_DEFINED.value)
+        self.assertEqual(
+            response.data,
+            {
+                "role": "custom_library_designer",
+                "display_name": "Library Designer",
+                "description": "Designs libraries",
+                "icon": None,
+                "definition_kind": DefinitionKind.USER_DEFINED.value,
+                "permissions": sorted([VIEW_LIBRARY.identifier, EDIT_LIBRARY_CONTENT.identifier]),
+                "scope_types": ["lib"],
+                "user_count": 0,
+                "updated_at": DateTimeField().to_representation(stored.updated_at),
+            },
+        )
+
+    def test_new_role_grants_its_permissions(self):
+        """Test that the new role grants access once assigned.
+
+        Expected result:
+            - A user given the new role in a library holds its permissions there, and no others
+        """
+        response = self.post_role(permissions=[VIEW_LIBRARY.identifier])
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        assign_role_to_user_in_scope("regular_10", "custom_library_designer", LIB_SCOPE_ORG1)
+
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+        self.assertFalse(api.is_user_allowed("regular_10", EDIT_LIBRARY_CONTENT.identifier, LIB_SCOPE_ORG1))
+
+    def test_new_role_is_listed(self):
+        """Test that the new role appears in the role list.
+
+        Expected result:
+            - The role list filtered to user defined roles returns the new role
+        """
+        self.post_role()
+
+        response = self.client.get(self.url, {"scope_types": "lib", "definition_kind": "user_defined"})
+
+        self.assertEqual([role["role"] for role in response.data["results"]], ["custom_library_designer"])
+
+    def test_text_is_trimmed(self):
+        """Test that surrounding whitespace is dropped and a missing description is empty.
+
+        Expected result:
+            - The display name is stored without its surrounding spaces
+            - The description defaults to empty
+        """
+        body = self.role_body(display_name=" Library Designer ")
+        del body["description"]
+
+        response = self.client.post(self.url, body, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["display_name"], "Library Designer")
+        self.assertEqual(
+            AuthzRoleDefinition.objects.get(role_id="custom_library_designer").display_name, "Library Designer"
+        )
+        self.assertEqual(response.data["description"], "")
+
+    @data("staff_only", "superuser_only")
+    def test_staff_and_superusers_can_create(self, username):
+        """Test that each privileged kind of user can create a role.
+
+        Expected result:
+            - Returns 201 CREATED for a staff user and for a superuser
+        """
+        self.client.force_authenticate(user=User.objects.get(username=username))
+
+        response = self.post_role()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_team_admin_cannot_create(self):
+        """Test that a user who can read the role list cannot create roles.
+
+        Expected result:
+            - A library admin can list library roles but gets 403 FORBIDDEN on create
+            - No role is created
+        """
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+
+        list_response = self.client.get(self.url, {"scope_types": "lib"})
+        response = self.client.post(f"{self.url}?scope_types=lib", self.role_body(), format="json")
+
+        self.assertEqual(list_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_no_custom_role_created()
+
+    def test_unauthenticated_user_cannot_create(self):
+        """Test that an anonymous request is rejected.
+
+        Expected result:
+            - Returns 401 UNAUTHORIZED and no role is created
+        """
+        self.client.force_authenticate(user=None)
+
+        response = self.post_role()
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assert_no_custom_role_created()
+
+    @data(
+        ({"display_name": None}, "display_name"),
+        ({"display_name": "   "}, "display_name"),
+        ({"display_name": 123}, "display_name"),
+        ({"display_name": 1.5}, "display_name"),
+        ({"scope_types": []}, "scope_types"),
+        ({"scope_types": ["lib", "course-v1"]}, "scope_types"),
+        ({"scope_types": ["org"]}, "scope_types"),
+        ({"scope_types": "lib"}, "scope_types"),
+        ({"permissions": None}, "permissions"),
+        ({"permissions": VIEW_LIBRARY.identifier}, "permissions"),
+    )
+    @unpack
+    def test_malformed_request_is_rejected(self, overrides, field):
+        """Test requests whose fields have the wrong shape.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the field, and no role is created
+        """
+        response = self.post_role(**overrides)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(field, response.data)
+        self.assert_no_custom_role_created()
+
+    @data("display_name", "scope_types", "permissions")
+    def test_missing_required_field_is_rejected(self, field):
+        """Test requests that leave out a required field.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the field, and no role is created
+        """
+        body = self.role_body()
+        del body[field]
+
+        response = self.client.post(self.url, body, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(field, response.data)
+        self.assert_no_custom_role_created()
+
+    @data(
+        ({"permissions": []}, "at least one permission"),
+        ({"permissions": ["courses.does_not_exist"]}, "courses.does_not_exist"),
+        (
+            {"permissions": [COURSES_LEGACY_BETA_TESTER_PERMISSIONS.identifier]},
+            COURSES_LEGACY_BETA_TESTER_PERMISSIONS.identifier,
+        ),
+        ({"permissions": [COURSES_VIEW_COURSE.identifier]}, COURSES_VIEW_COURSE.identifier),
+    )
+    @unpack
+    def test_invalid_role_is_rejected(self, overrides, expected_in_message):
+        """Test requests that cannot make a valid custom role.
+
+        Expected result:
+            - Returns 400 BAD REQUEST explaining the problem, and no role is created
+        """
+        response = self.post_role(**overrides)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(expected_in_message, response.data["message"])
+        self.assert_no_custom_role_created()
+
+    def test_name_of_a_static_role_is_taken(self):
+        """Test reusing the stored name of a static role with a different case.
+
+        Expected result:
+            - Returns 409 CONFLICT and no role is created
+        """
+        static_name = AuthzRoleDefinition.objects.get(role_id=LIBRARY_AUTHOR.external_key).display_name
+
+        response = self.post_role(display_name=static_name.upper())
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assert_no_custom_role_created()
+
+    def test_name_of_a_custom_role_is_taken(self):
+        """Test reusing the name of another custom role with a different case and surrounding spaces.
+
+        Expected result:
+            - Returns 409 CONFLICT and only the first role exists
+        """
+        self.post_role()
+
+        response = self.post_role(display_name=" library designer ")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(
+            list(AuthzRoleDefinition.objects.user_defined().values_list("role_id", flat=True)),
+            ["custom_library_designer"],
+        )
+
+    def test_name_of_a_removed_role_can_be_reused(self):
+        """Test creating a role with the name of a removed one.
+
+        Expected result:
+            - Returns 201 CREATED with a new role ID, since removed IDs stay reserved
+        """
+        self.post_role()
+        api.remove_custom_role("custom_library_designer")
+
+        response = self.post_role()
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["role"], "custom_library_designer_2")
+
+
+@ddt
+class TestRoleNameValidationView(CustomRoleViewTestMixin):
+    """Test suite for checking custom role names through RoleNameValidationView (ADR 0036)."""
+
+    def setUp(self):
+        """Point the client at the name check."""
+        super().setUp()
+        self.url = reverse("openedx_authz:role-name-validation")
+
+    def post_name(self, display_name) -> Response:
+        """Send a name check request for ``display_name``."""
+        return self.client.post(self.url, {"display_name": display_name}, format="json")
+
+    def create_role(self, display_name: str) -> None:
+        """Create a library custom role with the given name through the API."""
+        api.create_custom_role(display_name, "", "lib", [VIEW_LIBRARY.identifier])
+
+    def test_free_name_is_available(self):
+        """Test checking a name no role uses.
+
+        Expected result:
+            - Returns 200 OK with the name as sent, available, and no reason or message
+            - No role is created
+        """
+        response = self.post_name(" Library Designer ")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data,
+            {"display_name": " Library Designer ", "available": True, "reason": None, "message": None},
+        )
+        self.assertFalse(AuthzRoleDefinition.objects.user_defined().exists())
+
+    def test_name_of_a_static_role_is_taken(self):
+        """Test checking the stored name of a static role with a different case.
+
+        Expected result:
+            - Returns 200 OK, not available, with the ``taken`` reason and a message naming the name
+        """
+        static_name = AuthzRoleDefinition.objects.get(role_id=LIBRARY_AUTHOR.external_key).display_name
+
+        response = self.post_name(static_name.upper())
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["available"])
+        self.assertEqual(response.data["reason"], "taken")
+        self.assertIn(static_name.upper(), response.data["message"])
+
+    def test_name_of_a_custom_role_is_taken(self):
+        """Test checking the name of a custom role with a different case and surrounding spaces.
+
+        Expected result:
+            - Returns 200 OK, not available, with the ``taken`` reason
+        """
+        self.create_role("Library Designer")
+
+        response = self.post_name(" library designer ")
+
+        self.assertFalse(response.data["available"])
+        self.assertEqual(response.data["reason"], "taken")
+
+    def test_name_of_a_removed_role_is_available(self):
+        """Test checking the name of a removed custom role.
+
+        Expected result:
+            - The name is available again
+        """
+        self.create_role("Library Designer")
+        api.remove_custom_role("custom_library_designer")
+
+        response = self.post_name("Library Designer")
+
+        self.assertTrue(response.data["available"])
+        self.assertIsNone(response.data["reason"])
+
+    @data(
+        ("", "blank"),
+        ("   ", "blank"),
+        ("\u200b", "blank"),
+        ("Desi\u200bgner", "zero-width"),
+        ("x" * 256, "longer than"),
+    )
+    @unpack
+    def test_invalid_name_is_not_available(self, display_name, expected_in_message):
+        """Test checking names that create would reject.
+
+        Expected result:
+            - Returns 200 OK, not available, with the ``invalid`` reason explaining the problem
+        """
+        response = self.post_name(display_name)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["available"])
+        self.assertEqual(response.data["reason"], "invalid")
+        self.assertIn(expected_in_message, response.data["message"])
+
+    @data(
+        {},
+        {"display_name": None},
+        {"display_name": ["Designer"]},
+        {"display_name": 123},
+        {"display_name": 1.5},
+    )
+    def test_malformed_request_is_rejected(self, body):
+        """Test requests without a usable ``display_name`` field.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the field
+        """
+        response = self.client.post(self.url, body, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("display_name", response.data)
+
+    @data("staff_only", "superuser_only")
+    def test_staff_and_superusers_can_check(self, username):
+        """Test that each privileged kind of user can check a name.
+
+        Expected result:
+            - Returns 200 OK with the answer for a staff user and for a superuser
+        """
+        self.client.force_authenticate(user=User.objects.get(username=username))
+
+        response = self.post_name("Library Designer")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["available"])
+
+    def test_team_admin_cannot_check(self):
+        """Test that a user who can list roles but not create them cannot check names.
+
+        Expected result:
+            - A library admin gets 403 FORBIDDEN
+        """
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+
+        response = self.post_name("Library Designer")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_unauthenticated_user_cannot_check(self):
+        """Test that an anonymous request is rejected.
+
+        Expected result:
+            - Returns 401 UNAUTHORIZED
+        """
+        self.client.force_authenticate(user=None)
+
+        response = self.post_name("Library Designer")
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+@ddt
+class TestRoleDetailViewUpdate(CustomRoleViewTestMixin):
+    """Test suite for editing custom roles through RoleDetailView (ADR 0036)."""
+
+    def setUp(self):
+        """Create the custom role to edit and point the client at it."""
+        super().setUp()
+        self.role = api.create_custom_role("Library Designer", "Designs libraries", "lib", [VIEW_LIBRARY.identifier])
+        self.url = reverse("openedx_authz:role-detail", args=[self.role.role_id])
+
+    def patch_role(self, body: dict, url: str | None = None) -> Response:
+        """Send an edit request with ``body`` to the role, or to ``url`` if given."""
+        return self.client.patch(url or self.url, body, format="json")
+
+    def assert_role_unchanged(self):
+        """Fail if a rejected request changed the description or the permissions of the role."""
+        stored = AuthzRoleDefinition.objects.get(pk=self.role.pk)
+        self.assertEqual(stored.description, "Designs libraries")
+        self.assertEqual(api.get_role_catalog_entry(self.role.role_id)["permissions"], [VIEW_LIBRARY.identifier])
+
+    def test_edit_returns_the_role(self):
+        """Test changing the description.
+
+        Expected result:
+            - Returns 200 OK with the role in the format of a role list item
+            - The new description is stored and the permissions stay the same
+        """
+        response = self.patch_role({"description": "Edits libraries"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        stored = AuthzRoleDefinition.objects.get(pk=self.role.pk)
+        self.assertEqual(
+            response.data,
+            {
+                "role": "custom_library_designer",
+                "display_name": "Library Designer",
+                "description": "Edits libraries",
+                "icon": None,
+                "definition_kind": DefinitionKind.USER_DEFINED.value,
+                "permissions": [VIEW_LIBRARY.identifier],
+                "scope_types": ["lib"],
+                "user_count": 0,
+                "updated_at": DateTimeField().to_representation(stored.updated_at),
+            },
+        )
+
+    def test_description_can_be_emptied(self):
+        """Test clearing the description.
+
+        Expected result:
+            - Returns 200 OK and the stored description is empty
+        """
+        response = self.patch_role({"description": ""})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(AuthzRoleDefinition.objects.get(pk=self.role.pk).description, "")
+
+    def test_permissions_are_replaced_for_holders(self):
+        """Test replacing the permissions of a role that is assigned.
+
+        Expected result:
+            - Returns 200 OK listing only the new permissions
+            - The holder gains the added permission and loses the dropped one
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.patch_role({"permissions": [VIEW_LIBRARY_TEAM.identifier]})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["permissions"], [VIEW_LIBRARY_TEAM.identifier])
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY_TEAM.identifier, LIB_SCOPE_ORG1))
+        self.assertFalse(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+
+    def test_permission_hidden_after_granting_is_kept_for_holders(self):
+        """Test replacing the permissions of a role whose current permission was hidden later (ADR 0038).
+
+        Expected result:
+            - Returns 200 OK listing only the new permission, since hidden ones are not listed
+            - The holder gains the new permission and keeps the hidden one
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+        AuthzPermissionDefinition.objects.with_identifiers([VIEW_LIBRARY.identifier]).update(hidden=True)
+
+        response = self.patch_role({"permissions": [VIEW_LIBRARY_TEAM.identifier]})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["permissions"], [VIEW_LIBRARY_TEAM.identifier])
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY_TEAM.identifier, LIB_SCOPE_ORG1))
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+
+    def test_description_and_permissions_change_together(self):
+        """Test sending both fields in one request.
+
+        Expected result:
+            - Returns 200 OK with the new description and only the new permissions
+            - Both changes are stored
+        """
+        response = self.patch_role({"description": "Edits libraries", "permissions": [EDIT_LIBRARY_CONTENT.identifier]})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            (response.data["description"], response.data["permissions"]),
+            ("Edits libraries", [EDIT_LIBRARY_CONTENT.identifier]),
+        )
+        self.assertEqual(AuthzRoleDefinition.objects.get(pk=self.role.pk).description, "Edits libraries")
+        self.assertEqual(
+            api.get_role_catalog_entry(self.role.role_id)["permissions"], [EDIT_LIBRARY_CONTENT.identifier]
+        )
+
+    def test_user_count_counts_holders(self):
+        """Test that the returned role counts its users, not its assignments.
+
+        Expected result:
+            - Two users, one of them in two libraries, give a user_count of 2
+        """
+        assign_role_to_user_in_scope("regular_9", self.role.role_id, LIB_SCOPE_ORG1)
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, "lib:Org2:LIB2")
+
+        response = self.patch_role({"description": "Edits libraries"})
+
+        self.assertEqual(response.data["user_count"], 2)
+
+    @data(
+        {"display_name": "Library Editor"},
+        {"display_name": "Library Designer"},
+        {"scope_types": ["lib"]},
+        {"scope_types": ["course-v1"]},
+    )
+    def test_fixed_fields_are_rejected(self, body):
+        """Test requests that try to change the name or the resource type, even to the current value.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the field, and the role is unchanged
+        """
+        response = self.patch_role({"description": "Edits libraries", **body})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(next(iter(body)), response.data)
+        self.assert_role_unchanged()
+
+    @data({"permissions": None}, {"permissions": VIEW_LIBRARY.identifier}, {"description": None})
+    def test_malformed_request_is_rejected(self, body):
+        """Test requests whose fields have the wrong shape.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the field, and the role is unchanged
+        """
+        response = self.patch_role(body)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(next(iter(body)), response.data)
+        self.assert_role_unchanged()
+
+    @data(
+        ({}, "description or permissions"),
+        ({"permissions": []}, "at least one permission"),
+        ({"permissions": ["content_libraries.does_not_exist"]}, "content_libraries.does_not_exist"),
+        (
+            {"permissions": [COURSES_LEGACY_BETA_TESTER_PERMISSIONS.identifier]},
+            COURSES_LEGACY_BETA_TESTER_PERMISSIONS.identifier,
+        ),
+        ({"permissions": [COURSES_VIEW_COURSE.identifier]}, COURSES_VIEW_COURSE.identifier),
+    )
+    @unpack
+    def test_invalid_edit_is_rejected(self, body, expected_in_message):
+        """Test requests that change nothing or would leave the role with invalid permissions.
+
+        Expected result:
+            - Returns 400 BAD REQUEST explaining the problem, and the role is unchanged
+        """
+        response = self.patch_role(body)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn(expected_in_message, response.data["message"])
+        self.assert_role_unchanged()
+
+    def test_static_role_is_read_only(self):
+        """Test editing a static role.
+
+        Expected result:
+            - Returns 400 BAD REQUEST and the static role keeps its description
+        """
+        static_role = AuthzRoleDefinition.objects.get(role_id=LIBRARY_AUTHOR.external_key)
+
+        response = self.patch_role(
+            {"description": "Edited"}, url=reverse("openedx_authz:role-detail", args=[static_role.role_id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(AuthzRoleDefinition.objects.get(pk=static_role.pk).description, static_role.description)
+
+    def test_unknown_role_is_not_found(self):
+        """Test editing a role ID that does not exist.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        response = self.patch_role(
+            {"description": "Edited"}, url=reverse("openedx_authz:role-detail", args=["custom_missing"])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_removed_role_is_not_found(self):
+        """Test editing a role after it was removed.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        api.remove_custom_role(self.role.role_id)
+
+        response = self.patch_role({"description": "Edited"})
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    @data("staff_only", "superuser_only")
+    def test_staff_and_superusers_can_edit(self, username):
+        """Test that each privileged kind of user can edit a role.
+
+        Expected result:
+            - Returns 200 OK for a staff user and for a superuser
+        """
+        self.client.force_authenticate(user=User.objects.get(username=username))
+
+        response = self.patch_role({"description": "Edits libraries"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_team_admin_cannot_edit(self):
+        """Test that a user who manages library teams cannot edit roles.
+
+        Expected result:
+            - A library admin gets 403 FORBIDDEN and the role is unchanged
+        """
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+
+        response = self.patch_role({"description": "Edits libraries"})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_role_unchanged()
+
+    def test_unauthenticated_user_cannot_edit(self):
+        """Test that an anonymous request is rejected.
+
+        Expected result:
+            - Returns 401 UNAUTHORIZED and the role is unchanged
+        """
+        self.client.force_authenticate(user=None)
+
+        response = self.patch_role({"description": "Edits libraries"})
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assert_role_unchanged()
+
+
+@ddt
+class TestRoleDetailViewRead(CustomRoleViewTestMixin):
+    """Test suite for reading one role through RoleDetailView (ADR 0036)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """Make ``regular_9`` a course staff member, who can read course roles but not library roles."""
+        super().setUpTestData()
+        cls._assign_roles_to_users(
+            assignments=[
+                {"subject_name": "regular_9", "role_name": COURSE_STAFF.external_key, "scope_name": COURSE_SCOPE_ORG1}
+            ]
+        )
+
+    def setUp(self):
+        """Create a custom role of each resource type."""
+        super().setUp()
+        self.library_role = api.create_custom_role(
+            "Library Designer", "Designs libraries", "lib", [VIEW_LIBRARY.identifier]
+        )
+        self.course_role = api.create_custom_role("Course Designer", "", "course-v1", [COURSES_VIEW_COURSE.identifier])
+
+    def get_role(self, role_id: str) -> Response:
+        """Send a read request for ``role_id``."""
+        return self.client.get(reverse("openedx_authz:role-detail", args=[role_id]))
+
+    def test_custom_role_is_returned(self):
+        """Test reading a custom role that is assigned.
+
+        Expected result:
+            - Returns 200 OK with the role in the format of a role list item, with its user count
+        """
+        assign_role_to_user_in_scope("regular_10", self.library_role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.get_role(self.library_role.role_id)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        stored = AuthzRoleDefinition.objects.get(pk=self.library_role.pk)
+        self.assertEqual(
+            response.data,
+            {
+                "role": "custom_library_designer",
+                "display_name": "Library Designer",
+                "description": "Designs libraries",
+                "icon": None,
+                "definition_kind": DefinitionKind.USER_DEFINED.value,
+                "permissions": [VIEW_LIBRARY.identifier],
+                "scope_types": ["lib"],
+                "user_count": 1,
+                "updated_at": DateTimeField().to_representation(stored.updated_at),
+            },
+        )
+
+    def test_static_role_is_returned(self):
+        """Test reading a static role.
+
+        Expected result:
+            - Returns 200 OK with the static role and no ``updated_at``
+        """
+        response = self.get_role(LIBRARY_AUTHOR.external_key)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            (response.data["role"], response.data["definition_kind"], response.data["updated_at"]),
+            (LIBRARY_AUTHOR.external_key, DefinitionKind.STATIC.value, None),
+        )
+
+    def test_user_count_counts_only_visible_holders(self):
+        """Test that the user count leaves out the holders in scopes the caller cannot view.
+
+        Expected result:
+            - An admin of one library counts only the holder in that library
+            - A superuser counts the holders in every library
+        """
+        assign_role_to_user_in_scope("regular_9", self.library_role.role_id, LIB_SCOPE_ORG1)
+        assign_role_to_user_in_scope("regular_10", self.library_role.role_id, "lib:Org3:LIB3")
+
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+        library_admin_count = self.get_role(self.library_role.role_id).data["user_count"]
+        self.client.force_authenticate(user=self.admin_user)
+        superuser_count = self.get_role(self.library_role.role_id).data["user_count"]
+
+        self.assertEqual((library_admin_count, superuser_count), (1, 2))
+
+    @data(
+        ("regular_5", "custom_library_designer", status.HTTP_200_OK),
+        ("regular_8", "custom_library_designer", status.HTTP_200_OK),
+        ("regular_5", "custom_course_designer", status.HTTP_403_FORBIDDEN),
+        ("regular_9", "custom_course_designer", status.HTTP_200_OK),
+        ("regular_9", "custom_library_designer", status.HTTP_403_FORBIDDEN),
+        ("regular_9", LIBRARY_AUTHOR.external_key, status.HTTP_403_FORBIDDEN),
+        ("regular_10", "custom_course_designer", status.HTTP_403_FORBIDDEN),
+        ("staff_only", "custom_library_designer", status.HTTP_200_OK),
+        ("superuser_only", "custom_course_designer", status.HTTP_200_OK),
+        (None, "custom_library_designer", status.HTTP_401_UNAUTHORIZED),
+    )
+    @unpack
+    def test_read_permission_follows_the_resource_type(self, username, role_id, status_code):
+        """Test that reading a role needs the permission to list roles of its resource type.
+
+        Expected result:
+            - Users who can view a library team can read library roles, but not course roles
+            - Users who can view a course team can read course roles, but not library roles
+            - Users with neither permission get 403 FORBIDDEN
+            - Staff and superusers can read any role, and anonymous requests get 401 UNAUTHORIZED
+        """
+        self.client.force_authenticate(user=User.objects.filter(username=username).first())
+
+        response = self.get_role(role_id)
+
+        self.assertEqual(response.status_code, status_code)
+
+    def test_role_is_loaded_once_for_a_regular_user(self):
+        """Test that the permission check reuses the role the view loads.
+
+        Expected result:
+            - A library admin's read loads the catalog entry of the role once
+        """
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+
+        with patch.object(api, "get_role_catalog_entry", wraps=api.get_role_catalog_entry) as get_role_catalog_entry:
+            response = self.get_role(self.library_role.role_id)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        get_role_catalog_entry.assert_called_once_with(self.library_role.role_id)
+
+    def test_role_of_two_resource_types_needs_either_permission(self):
+        """Test reading a static role that supports both resource types.
+
+        Expected result:
+            - A course staff member, who cannot view library teams, can read the role
+        """
+        AuthzRoleDefinition.objects.filter(role_id=COURSE_STAFF.external_key).update(scopes=["course-v1", "lib"])
+        self.client.force_authenticate(user=User.objects.get(username="regular_9"))
+
+        response = self.get_role(COURSE_STAFF.external_key)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_role_of_an_unmapped_scope_type_is_denied(self):
+        """Test reading a role whose resource type has no read permission mapped.
+
+        Expected result:
+            - A library admin gets 403 FORBIDDEN instead of a server error
+            - A superuser can still read the role
+        """
+        AuthzRoleDefinition.objects.filter(pk=self.library_role.pk).update(scopes=["unmapped"])
+
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+        library_admin_status = self.get_role(self.library_role.role_id).status_code
+        self.client.force_authenticate(user=self.admin_user)
+        superuser_status = self.get_role(self.library_role.role_id).status_code
+
+        self.assertEqual((library_admin_status, superuser_status), (status.HTTP_403_FORBIDDEN, status.HTTP_200_OK))
+
+    @data("admin_1", "regular_9")
+    def test_unknown_role_is_not_found(self, username):
+        """Test reading a role ID that does not exist, as a privileged and as a regular user.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        self.client.force_authenticate(user=User.objects.get(username=username))
+
+        response = self.get_role("custom_missing")
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_removed_role_is_not_found(self):
+        """Test reading a role after it was removed.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        api.remove_custom_role(self.library_role.role_id)
+
+        response = self.get_role(self.library_role.role_id)
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_other_spelling_of_the_id_is_not_found(self):
+        """Test reading a role by an ID that the database matches ignoring case, as MySQL does.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        with role_ids_matched_ignoring_case():
+            response = self.get_role(self.library_role.role_id.upper())
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+@ddt
+class TestRoleDetailViewRemove(CustomRoleViewTestMixin):
+    """Test suite for removing custom roles through RoleDetailView (ADR 0036)."""
+
+    def setUp(self):
+        """Create the custom role to remove and point the client at it."""
+        super().setUp()
+        self.role = api.create_custom_role("Library Designer", "Designs libraries", "lib", [VIEW_LIBRARY.identifier])
+        self.url = reverse("openedx_authz:role-detail", args=[self.role.role_id])
+
+    def delete_role(self, query_params: dict | None = None, role_id: str | None = None) -> Response:
+        """Send a removal request for the role, or for ``role_id`` if given, with ``query_params``."""
+        url = reverse("openedx_authz:role-detail", args=[role_id]) if role_id else self.url
+        if query_params:
+            url = f"{url}?{urlencode(query_params)}"
+        return self.client.delete(url)
+
+    def get_listed_custom_role_ids(self) -> list[str]:
+        """Return the IDs of the custom roles that the library role list returns."""
+        response = self.client.get(
+            reverse("openedx_authz:role-list"),
+            {"scope_types": "lib", "definition_kind": DefinitionKind.USER_DEFINED.value},
+        )
+        return [role["role"] for role in response.data["results"]]
+
+    def assert_role_kept(self):
+        """Fail if a rejected request removed the role."""
+        self.assertEqual(api.get_role_catalog_entry(self.role.role_id)["role"], self.role.role_id)
+
+    def test_role_without_assignments_is_removed(self):
+        """Test removing a role that has no assignments, without the ``assignments`` parameter.
+
+        Expected result:
+            - Returns 204 NO CONTENT with no body
+            - The role can no longer be read and is left out of the role list
+        """
+        response = self.delete_role()
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertIsNone(response.data)
+        self.assertEqual(self.client.get(self.url).status_code, status.HTTP_404_NOT_FOUND)
+        self.assertNotIn(self.role.role_id, self.get_listed_custom_role_ids())
+
+    def test_role_with_assignments_needs_confirmation(self):
+        """Test removing a role that has assignments without ``assignments=revoke``.
+
+        Expected result:
+            - Returns 409 CONFLICT explaining that the assignments must be deleted
+            - The role is kept and its holder keeps the access it grants
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.delete_role()
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertIn("assignment", response.data["message"])
+        self.assert_role_kept()
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+
+    def test_revoke_removes_the_role_and_its_assignments(self):
+        """Test removing a role that has assignments with ``assignments=revoke``.
+
+        Expected result:
+            - Returns 204 NO CONTENT
+            - The role has no assignments left and the holder loses the access it granted
+            - The role is left out of the role list
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.delete_role({"assignments": "revoke"})
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(api.get_role_assignments(role=RoleData(external_key=self.role.role_id)), [])
+        self.assertFalse(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+        self.assertNotIn(self.role.role_id, self.get_listed_custom_role_ids())
+
+    def test_revoke_removes_a_role_without_assignments(self):
+        """Test that ``assignments=revoke`` is accepted for a role that has no assignments.
+
+        Expected result:
+            - Returns 204 NO CONTENT and the role is left out of the role list
+        """
+        response = self.delete_role({"assignments": "revoke"})
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertNotIn(self.role.role_id, self.get_listed_custom_role_ids())
+
+    @data("keep", "REVOKE")
+    def test_invalid_assignments_value_is_rejected(self, value):
+        """Test removal requests with an ``assignments`` value other than ``revoke``.
+
+        Expected result:
+            - Returns 400 BAD REQUEST naming the parameter, and the role and its assignment are kept
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.delete_role({"assignments": value})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("assignments", response.data)
+        self.assert_role_kept()
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+
+    def test_empty_assignments_value_does_not_confirm(self):
+        """Test that an empty ``assignments`` value is treated as not sent, like other query parameters.
+
+        Expected result:
+            - A role with assignments returns 409 CONFLICT and is kept
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        response = self.delete_role({"assignments": ""})
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assert_role_kept()
+
+    def test_static_role_is_read_only(self):
+        """Test removing a static role.
+
+        Expected result:
+            - Returns 400 BAD REQUEST and the static role is still listed
+        """
+        response = self.delete_role(role_id=LIBRARY_AUTHOR.external_key)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(api.get_role_catalog_entry(LIBRARY_AUTHOR.external_key)["role"], LIBRARY_AUTHOR.external_key)
+
+    def test_unknown_role_is_not_found(self):
+        """Test removing a role ID that does not exist.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        response = self.delete_role(role_id="custom_missing")
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_removed_role_is_not_found(self):
+        """Test removing a role a second time.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+        """
+        self.delete_role()
+
+        response = self.delete_role()
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    @data({}, {"assignments": "revoke"})
+    def test_other_spelling_of_the_id_is_not_found(self, query_params):
+        """Test removing an assigned role by an ID that the database matches ignoring case, as MySQL does.
+
+        Expected result:
+            - Returns 404 NOT FOUND
+            - The role is kept and its holder keeps the access it grants
+        """
+        assign_role_to_user_in_scope("regular_10", self.role.role_id, LIB_SCOPE_ORG1)
+
+        with role_ids_matched_ignoring_case():
+            response = self.delete_role(query_params, role_id=self.role.role_id.upper())
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assert_role_kept()
+        self.assertTrue(api.is_user_allowed("regular_10", VIEW_LIBRARY.identifier, LIB_SCOPE_ORG1))
+
+    @data("staff_only", "superuser_only")
+    def test_staff_and_superusers_can_remove(self, username):
+        """Test that each privileged kind of user can remove a role.
+
+        Expected result:
+            - Returns 204 NO CONTENT for a staff user and for a superuser
+        """
+        self.client.force_authenticate(user=User.objects.get(username=username))
+
+        response = self.delete_role()
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_team_admin_cannot_remove(self):
+        """Test that a user who manages library teams cannot remove roles.
+
+        Expected result:
+            - A library admin gets 403 FORBIDDEN and the role is kept
+        """
+        self.client.force_authenticate(user=User.objects.get(username="regular_5"))
+
+        response = self.delete_role({"assignments": "revoke"})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assert_role_kept()
+
+    def test_unauthenticated_user_cannot_remove(self):
+        """Test that an anonymous request is rejected.
+
+        Expected result:
+            - Returns 401 UNAUTHORIZED and the role is kept
+        """
+        self.client.force_authenticate(user=None)
+
+        response = self.delete_role()
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assert_role_kept()
 
 
 class TestArbitraryRoleSupport(ViewTestMixin):

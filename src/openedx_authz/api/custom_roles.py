@@ -35,10 +35,18 @@ __all__ = [
     "create_custom_role",
     "remove_custom_role",
     "update_custom_role",
+    "validate_custom_role_name",
 ]
 
 FALLBACK_ROLE_SLUG = "role"
 DISPLAY_NAME_MAX_LENGTH = AuthzRoleDefinition._meta.get_field("display_name").max_length
+# Control, format and separator characters draw nothing on their own, so a name made only of them
+# looks blank even though ``str.strip`` keeps some of them, such as U+200B.
+INVISIBLE_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
+# Zero-width characters that no language needs to write a name. They would let two names that
+# look the same both be stored. ZWJ and ZWNJ are not listed because emoji and some languages,
+# such as Persian, need them to write a word correctly.
+ZERO_WIDTH_CHARACTERS = frozenset({"\u200b", "\u2060", "\ufeff"})
 
 
 def slugify_role_name(display_name: str) -> str:
@@ -106,11 +114,9 @@ def create_custom_role(
             or the permissions are empty, unknown, hidden or do not support the scope type.
         CustomRoleNameTakenError: If another role that has not been removed uses the name.
     """
-    _validate_text("display name", display_name)
     _validate_text("description", description)
     _validate_text("scope type", scope_type)
-    display_name = display_name.strip()
-    _validate_display_name(display_name)
+    display_name = _clean_display_name(display_name)
     with _writing_custom_roles() as policy_store:
         _check_display_name_is_free(display_name)
         resolved = _resolve_permissions(permissions, [scope_type])
@@ -125,6 +131,28 @@ def create_custom_role(
     return role
 
 
+def validate_custom_role_name(display_name: str) -> str:
+    """Check that a new custom role could use a display name, without creating anything.
+
+    Lets a client report a bad name before it collects the rest of the role. The check runs
+    outside the custom role lock, so another role can still take the name before the role is
+    created; ``create_custom_role`` checks it again.
+
+    Args:
+        display_name (str): The name as the administrator entered it.
+
+    Returns:
+        str: The name as it would be stored, without surrounding whitespace.
+
+    Raises:
+        InvalidCustomRoleError: If the name is not a string, is blank or is too long.
+        CustomRoleNameTakenError: If another role that has not been removed uses the name.
+    """
+    display_name = _clean_display_name(display_name)
+    _check_display_name_is_free(display_name)
+    return display_name
+
+
 def update_custom_role(
     role_id: str,
     *,
@@ -135,13 +163,14 @@ def update_custom_role(
 
     The role ID, name and scope type stay as they were. Permissions that are added or dropped
     reach every holder of the role right away. Any edit, including a permissions-only one, sets
-    the role's ``updated_at``.
+    the role's ``updated_at``. Permissions hidden after the role granted them stay granted, since
+    clients cannot see or send them (ADR 0038).
 
     Args:
         role_id (str): The ID of the custom role.
         description (str | None): The new description, or ``None`` to keep the current one.
-        permissions (Sequence[str] | None): The complete new list of permission IDs, or ``None``
-            to keep the current ones.
+        permissions (Sequence[str] | None): The complete new list of visible permission IDs, or
+            ``None`` to keep the current ones.
 
     Returns:
         AuthzRoleDefinition: The updated role.
@@ -235,10 +264,24 @@ def _validate_permission_ids(permission_ids: object) -> None:
         raise InvalidCustomRoleError("The permissions must be a list of permission ID strings.")
 
 
+def _clean_display_name(display_name: object) -> str:
+    """Return the display name in NFC form without surrounding whitespace, if it is a valid name.
+
+    NFC makes a name typed with composed or decomposed accents the same stored name, so the
+    uniqueness check compares what the administrator sees.
+    """
+    _validate_text("display name", display_name)
+    display_name = unicodedata.normalize("NFC", display_name).strip()
+    _validate_display_name(display_name)
+    return display_name
+
+
 def _validate_display_name(display_name: str) -> None:
-    """Reject a display name that is blank or longer than its column."""
-    if not display_name:
+    """Reject a display name that is blank, has zero-width characters or is longer than its column."""
+    if all(unicodedata.category(character) in INVISIBLE_CHARACTER_CATEGORIES for character in display_name):
         raise InvalidCustomRoleError("The display name cannot be blank.")
+    if ZERO_WIDTH_CHARACTERS.intersection(display_name):
+        raise InvalidCustomRoleError("The display name cannot contain zero-width spaces.")
     if len(display_name) > DISPLAY_NAME_MAX_LENGTH:
         raise InvalidCustomRoleError(f"The display name cannot be longer than {DISPLAY_NAME_MAX_LENGTH} characters.")
 
@@ -259,9 +302,13 @@ def _taken_role_ids() -> set[str]:
 
 
 def _get_active_custom_role(role_id: str) -> AuthzRoleDefinition:
-    """Return a custom role that has not been removed, or explain why there is none."""
+    """Return a custom role that has not been removed, or explain why there is none.
+
+    The database may match the ID ignoring case or accents (MySQL collation), while Casbin matches
+    it exactly, so a role found under a different spelling of its ID is treated as not found.
+    """
     role = AuthzRoleDefinition.objects.filter(role_id=role_id).first()
-    if role is None or role.removed_at is not None:
+    if role is None or role.role_id != role_id or role.removed_at is not None:
         raise CustomRoleNotFoundError(f"There is no custom role {role_id!r}.")
     if role.definition_kind != DefinitionKind.USER_DEFINED.value:
         raise StaticRoleError(f"Role {role_id!r} is a static role and is read-only.")
@@ -306,8 +353,16 @@ def _resolve_permissions(permission_ids: Sequence[str], scope_types: Sequence[st
 def _replace_grants(
     policy_store: PolicyStore, role: AuthzRoleDefinition, permissions: Sequence[AuthzPermissionDefinition]
 ) -> None:
-    """Make the role grant exactly the given permissions, changing only what differs."""
-    current = list(role.role_permissions.select_related("permission"))
+    """Make the role's visible grants match the given permissions, changing only what differs.
+
+    Grants of hidden permissions are kept. Clients cannot see or send hidden permissions, so the
+    new list never names them, and hiding must not change permission checks (ADR 0038).
+    """
+    current = list(
+        role.role_permissions.filter(permission__in=AuthzPermissionDefinition.objects.visible()).select_related(
+            "permission"
+        )
+    )
     wanted = {permission.pk for permission in permissions}
     granted = {grant.permission_id for grant in current}
     _remove_grants(policy_store, role, [grant for grant in current if grant.permission_id not in wanted])

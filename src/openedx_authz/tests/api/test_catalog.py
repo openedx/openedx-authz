@@ -3,14 +3,22 @@
 from django.test import TestCase
 from django.utils import timezone
 
-from openedx_authz.api.catalog import get_category_catalog, get_permission_catalog, get_role_catalog
+from openedx_authz.api.catalog import (
+    get_category_catalog,
+    get_permission_catalog,
+    get_role_catalog,
+    get_role_catalog_entry,
+)
 from openedx_authz.api.data import DefinitionKind
+from openedx_authz.api.exceptions import RoleNotFoundError
 from openedx_authz.models.schema import (
     AuthzPermissionCategory,
     AuthzPermissionDefinition,
+    AuthzPermissionDependency,
     AuthzRoleDefinition,
     AuthzRolePermission,
 )
+from openedx_authz.tests.test_utils import role_ids_matched_ignoring_case
 
 
 class CatalogTestCase(TestCase):
@@ -79,6 +87,72 @@ class TestGetPermissionCatalog(CatalogTestCase):
             categories = [p.category for p in result]
 
         self.assertEqual(sorted(c.category_id for c in categories if c), ["content", "team"])
+
+
+class TestPermissionCatalogDependencies(CatalogTestCase):
+    """Each permission of the catalog lists its direct and indirect dependencies (ADR 0034, ADR 0036)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.edit_course = AuthzPermissionDefinition.objects.create(
+            namespace="courses", name="edit_course", display_name="Edit", scopes=["course-v1"]
+        )
+        cls.publish_course = AuthzPermissionDefinition.objects.create(
+            namespace="courses", name="publish_course", display_name="Publish", scopes=["course-v1"]
+        )
+        for permission, depends_on in (
+            (cls.publish_course, cls.manage_team),
+            (cls.publish_course, cls.edit_course),
+            (cls.edit_course, cls.view_course),
+        ):
+            AuthzPermissionDependency.objects.create(permission=permission, depends_on=depends_on)
+
+    def _by_identifier(self, scope_types):
+        """Return the permission catalog for the scope types, keyed by permission ID."""
+        return {p.identifier: p for p in get_permission_catalog(scope_types)}
+
+    def test_lists_direct_and_all_dependencies_sorted(self):
+        """``depends_on`` has the direct dependencies and ``all_depends_on`` adds the indirect ones."""
+        permissions = self._by_identifier(["course-v1"])
+
+        publish = permissions["courses.publish_course"]
+        assert publish.depends_on == ["common.manage_team", "courses.edit_course"]
+        assert publish.all_depends_on == ["common.manage_team", "courses.edit_course", "courses.view_course"]
+        assert permissions["courses.edit_course"].depends_on == ["courses.view_course"]
+        assert permissions["courses.edit_course"].all_depends_on == ["courses.view_course"]
+
+    def test_permission_without_dependencies_has_empty_lists(self):
+        """A permission that depends on nothing gets empty lists."""
+        view_course = self._by_identifier(["course-v1"])["courses.view_course"]
+
+        assert view_course.depends_on == []
+        assert view_course.all_depends_on == []
+
+    def test_follows_dependencies_outside_the_catalog(self):
+        """Indirect dependencies are followed through permissions that are not in the returned catalog."""
+        AuthzPermissionDependency.objects.create(permission=self.view_library, depends_on=self.publish_course)
+
+        view_library = self._by_identifier(["lib"])["content_libraries.view_library"]
+
+        assert view_library.depends_on == ["courses.publish_course"]
+        assert view_library.all_depends_on == [
+            "common.manage_team",
+            "courses.edit_course",
+            "courses.publish_course",
+            "courses.view_course",
+        ]
+
+    def test_uses_a_constant_number_of_queries(self):
+        """Dependencies are loaded with one query however many there are (ADR 0028)."""
+        with self.assertNumQueries(3):
+            get_permission_catalog(["course-v1"])
+
+        AuthzPermissionDependency.objects.create(permission=self.view_library, depends_on=self.manage_team)
+        AuthzPermissionDependency.objects.create(permission=self.manage_team, depends_on=self.view_course)
+
+        with self.assertNumQueries(3):
+            get_permission_catalog(["course-v1", "lib"])
 
 
 class TestHiddenPermissionsAndCategories(CatalogTestCase):
@@ -203,7 +277,9 @@ class TestGetRoleCatalog(CatalogTestCase):
 
         self.assertEqual(roles["custom_designer"]["definition_kind"], DefinitionKind.USER_DEFINED.value)
         self.assertEqual(roles["custom_designer"]["permissions"], ["courses.view_course"])
+        self.assertEqual(roles["custom_designer"]["updated_at"], custom.updated_at)
         self.assertEqual(roles["editor"]["definition_kind"], DefinitionKind.STATIC.value)
+        self.assertIsNone(roles["editor"]["updated_at"])
 
     def test_removed_custom_role_is_not_listed(self):
         """A removed custom role leaves the catalog even if a grant row were left behind."""
@@ -268,3 +344,74 @@ class TestGetRoleCatalog(CatalogTestCase):
             roles = get_role_catalog(["course-v1", "lib"])
 
         self.assertEqual(len(roles), 5)
+
+
+class TestGetRoleCatalogEntry(CatalogTestCase):
+    """Tests for get_role_catalog_entry."""
+
+    def test_matches_the_role_catalog_in_every_scope_type_of_the_role(self):
+        """The entry covers every scope type of the role, as the catalog does when asked for all of them."""
+        (expected,) = get_role_catalog(["course-v1", "lib"])
+
+        entry = get_role_catalog_entry("editor")
+
+        self.assertEqual(entry["scope_types"], ["course-v1", "lib"])
+        self.assertEqual(
+            entry["permissions"], ["common.manage_team", "content_libraries.view_library", "courses.view_course"]
+        )
+        self.assertEqual(entry, expected)
+
+    def test_custom_role_reports_its_last_change(self):
+        """A custom role's entry carries its kind and when it last changed."""
+        custom = AuthzRoleDefinition.objects.create(
+            role_id="custom_designer",
+            display_name="Designer",
+            scopes=["course-v1"],
+            definition_kind=DefinitionKind.USER_DEFINED.value,
+        )
+        AuthzRolePermission.objects.create(role=custom, permission=self.view_course, scope="course-v1")
+
+        entry = get_role_catalog_entry("custom_designer")
+
+        self.assertEqual(entry["definition_kind"], DefinitionKind.USER_DEFINED.value)
+        self.assertEqual(entry["permissions"], ["courses.view_course"])
+        self.assertEqual(entry["scope_types"], ["course-v1"])
+        self.assertEqual(entry["updated_at"], custom.updated_at)
+
+    def test_custom_role_without_grants_is_found_by_its_resource_type(self):
+        """A custom role that lost every grant is returned with no permissions and its stored resource type."""
+        AuthzRoleDefinition.objects.create(
+            role_id="custom_empty",
+            display_name="Empty",
+            scopes=["course-v1"],
+            definition_kind=DefinitionKind.USER_DEFINED.value,
+        )
+
+        entry = get_role_catalog_entry("custom_empty")
+
+        self.assertEqual(entry["permissions"], [])
+        self.assertEqual(entry["scope_types"], ["course-v1"])
+
+    def test_other_spelling_of_the_id_is_not_found(self):
+        """An ID that the database matches ignoring case is not the role's ID."""
+        with role_ids_matched_ignoring_case(), self.assertRaises(RoleNotFoundError):
+            get_role_catalog_entry("EDITOR")
+
+    def test_roles_left_out_of_the_catalog_are_not_found(self):
+        """Roles the catalog leaves out raise ``RoleNotFoundError``.
+
+        These are unknown, hidden and removed roles, and static roles with no grants, whether or not
+        they declare scope types.
+        """
+        AuthzRoleDefinition.objects.create(
+            role_id="custom_removed",
+            display_name="Removed",
+            scopes=["course-v1"],
+            definition_kind=DefinitionKind.USER_DEFINED.value,
+            removed_at=timezone.now(),
+        )
+        AuthzRoleDefinition.objects.create(role_id="course_reviewer", display_name="Reviewer", scopes=["course-v1"])
+
+        for role_id in ("unknown", "hidden_role", "custom_removed", "orphan", "course_reviewer"):
+            with self.subTest(role_id=role_id), self.assertRaises(RoleNotFoundError):
+                get_role_catalog_entry(role_id)

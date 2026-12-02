@@ -195,6 +195,33 @@ class TestApplyMode:
         assert "Custom roles left with no permissions (1)" in output
         assert "! custom_designer would have no permissions; its assignments stay" in output
 
+    @pytest.mark.parametrize("args", [pytest.param(("--dry-run",), id="dry-run"), pytest.param((), id="apply")])
+    def test_report_lists_custom_role_grants_of_hidden_permissions(self, args):
+        """Both modes name each newly hidden permission and the custom roles that still grant it."""
+        plan = ChangePlan(
+            permissions=DefinitionDiff(updated=["courses.manage_tags"]),
+            hidden_custom_grants=[("courses.manage_tags", ["custom_designer", "custom_tagger"])],
+        )
+        with mock.patch(PIPELINE_PATH) as pipeline_cls:
+            pipeline_cls.return_value.plan.return_value = plan
+            pipeline_cls.return_value.apply.return_value = ApplyResult(plan=plan)
+            output = _run(*args)
+
+        assert "Custom role grants of hidden permissions (1)" in output
+        assert "! courses.manage_tags is still granted by custom_designer, custom_tagger" in output
+        assert "the UI no longer shows these permissions, so they can no longer be seen or edited" in output
+
+    def test_report_omits_the_hidden_permissions_section_when_none_are_granted(self):
+        """A plan with no hidden custom role grants prints no such section."""
+        plan = ChangePlan(permissions=DefinitionDiff(updated=["courses.manage_tags"]))
+        with mock.patch(PIPELINE_PATH) as pipeline_cls:
+            pipeline_cls.return_value.plan.return_value = plan
+            output = _run("--dry-run")
+
+        assert "permission: courses.manage_tags" in output
+        assert "hidden permissions" not in output
+        assert "the UI no longer shows" not in output
+
     def test_applied_report_lists_force_removed_assignments(self):
         """After a forced apply, the report says the assignments were removed rather than that they require force."""
         plan = ChangePlan(blocking_assignments=[("role^course_editor", "user^alice")])

@@ -15,6 +15,7 @@ Three layers are exercised:
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from unittest import mock
 
@@ -570,6 +571,117 @@ def _without_permission(permission_name: str) -> SchemaDocument:
         roles=[role(rid="course_editor", scopes=("course-v1",), permissions=("courses.view_course",))],
         permissions=[perm for perm in PERMS if perm.name != permission_name],
     )
+
+
+def _hiding(
+    *,
+    hidden_permission: str | None = None,
+    hide_category: bool = False,
+    moved_permission: str | None = None,
+) -> SchemaDocument:
+    """A schema whose ``course_editor`` role grants ``view_course`` and that hides some permissions.
+
+    ``hidden_permission`` sets ``hidden`` on that permission, ``hide_category`` hides the shared
+    ``cat`` category, and ``moved_permission`` moves that permission into a new hidden category.
+    """
+    permissions = [
+        permission(
+            name=perm.name,
+            cat="internal" if perm.name == moved_permission else "cat",
+            hidden=perm.name == hidden_permission,
+        )
+        for perm in PERMS
+    ]
+    return _doc(
+        roles=[role(rid="course_editor", scopes=("course-v1",), permissions=("courses.view_course",))],
+        permissions=permissions,
+        categories=[category("cat", hidden=hide_category), category("internal", hidden=True)],
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("cache_invalidation")
+class TestHiddenCustomRoleGrants:
+    """A load that hides a permission custom roles grant warns and keeps the grants (ADR 0038 §2)."""
+
+    @staticmethod
+    def _seeded_enforcer() -> FakeEnforcer:
+        """An enforcer with two custom roles that grant ``manage_tags`` and one that does not."""
+        enforcer = FakeEnforcer()
+        _apply(enforcer, _editor(("courses.view_course",)))
+        _add_custom_role(enforcer, role_id="custom_tagger", permissions=("courses.manage_tags",))
+        _add_custom_role(enforcer, role_id="custom_designer", permissions=("courses.manage_tags",))
+        _add_custom_role(enforcer, role_id="custom_viewer", permissions=("courses.view_course",))
+        return enforcer
+
+    @staticmethod
+    def _plan(enforcer: FakeEnforcer, document: SchemaDocument):
+        """Plan ``document`` against the stored state without writing."""
+        schema = _compile(document)
+        return SchemaApplier(policy_store=PolicyStore(enforcer)).plan(PolicyRenderer().render(schema), schema)
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            pytest.param(_hiding(hidden_permission="manage_tags"), id="permission-hidden"),
+            pytest.param(_hiding(moved_permission="manage_tags"), id="moved-into-hidden-category"),
+        ],
+    )
+    def test_plan_reports_the_custom_roles_that_grant_a_newly_hidden_permission(self, document):
+        """Only the custom roles that grant the hidden permission are reported, sorted."""
+        enforcer = self._seeded_enforcer()
+
+        plan = self._plan(enforcer, document)
+
+        assert plan.hidden_custom_grants == [("courses.manage_tags", ["custom_designer", "custom_tagger"])]
+
+    def test_hiding_the_category_reports_every_granted_permission_in_it(self):
+        """A hidden category hides each of its permissions, so each granted one is reported."""
+        enforcer = self._seeded_enforcer()
+
+        plan = self._plan(enforcer, _hiding(hide_category=True))
+
+        assert plan.hidden_custom_grants == [
+            ("courses.manage_tags", ["custom_designer", "custom_tagger"]),
+            ("courses.view_course", ["custom_viewer"]),
+        ]
+
+    def test_hiding_a_permission_no_custom_role_grants_reports_nothing(self):
+        """Only custom role grants are reported, since static role grants are declared in the schema itself."""
+        enforcer = self._seeded_enforcer()
+        _apply(enforcer, _editor(("courses.view_course", "courses.export_course")))
+
+        plan = self._plan(enforcer, _hiding(hidden_permission="export_course"))
+
+        assert AuthzRolePermission.objects.filter(permission__name="export_course").exists()
+        assert not plan.hidden_custom_grants
+
+    def test_a_permission_hidden_by_an_earlier_load_is_not_reported_again(self):
+        """Only the load that hides the permission warns, so later deployments stay quiet."""
+        enforcer = self._seeded_enforcer()
+        _apply(enforcer, _hiding(hidden_permission="manage_tags"))
+
+        plan = self._plan(enforcer, _hiding(hidden_permission="manage_tags"))
+
+        assert not plan.hidden_custom_grants
+
+    def test_apply_warns_and_keeps_the_grants(self, caplog):
+        """The apply succeeds, logs the permission and its roles, and leaves the grants and ``p`` rows."""
+        enforcer = self._seeded_enforcer()
+        policy_before = enforcer.get_policy()
+
+        with caplog.at_level(logging.WARNING, logger="openedx_authz.engine.renderer"):
+            result = _apply(enforcer, _hiding(hidden_permission="manage_tags"))
+
+        assert result.plan.hidden_custom_grants == [("courses.manage_tags", ["custom_designer", "custom_tagger"])]
+        assert (
+            "permission courses.manage_tags is now hidden but is still granted by custom role(s): "
+            "custom_designer, custom_tagger. The grants keep working, but the UI no longer shows this "
+            "permission, so it can no longer be seen or edited in these roles." in caplog.text
+        )
+        assert sorted(enforcer.get_policy()) == sorted(policy_before)
+        assert AuthzRolePermission.objects.user_defined().filter(permission__name="manage_tags").count() == 2
+        assert AuthzPermissionDefinition.objects.get(name="manage_tags").hidden is True
 
 
 @pytest.mark.django_db

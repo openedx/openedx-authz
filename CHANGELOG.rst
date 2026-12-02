@@ -30,6 +30,11 @@ Added
   the same deployment; a custom role left with no permissions keeps its assignments, and the
   report lists it. Releases that remove a permission must say so in their operator release notes
   and name this option.
+* ``load_authz_schema`` now warns when it hides a permission, or its category, that custom roles
+  grant (ADR 0038). The change report and the log name each permission and the custom roles that
+  grant it, because the UI no longer shows the permission, so it can no longer be seen or edited
+  in those roles. The grants stay and keep working, and the load does not fail. A permission that
+  was already hidden is not reported again.
 * Added ``create_custom_role``, ``update_custom_role`` and ``remove_custom_role`` to the public
   API (ADR 0035). Each change updates the role definition, its grants and its policy rows in one
   transaction, under the same lock as schema deployments, and reaches every holder of the role

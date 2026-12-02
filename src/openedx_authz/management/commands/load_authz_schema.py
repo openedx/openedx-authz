@@ -210,6 +210,7 @@ class Command(BaseCommand):
         self._report_definitions(plan)
         self._report_unlinked_custom_grants(plan, applied=applied)
         self._report_emptied_custom_roles(plan, applied=applied)
+        self._report_hidden_custom_grants(plan)
         self._report_blocking_assignments(plan, applied=applied)
 
     def _report_blocking_assignments(self, plan, *, applied: bool) -> None:
@@ -267,6 +268,27 @@ class Command(BaseCommand):
         self._write_section_header(f"Custom roles left with no permissions ({len(plan.emptied_custom_roles)})")
         for role in plan.emptied_custom_roles:
             self._write_marked_line("!", f"{role} {verb} no permissions; its assignments stay", self.style.WARNING)
+
+    def _report_hidden_custom_grants(self, plan) -> None:
+        """Print the permissions this load hides that custom roles still grant (ADR 0038).
+
+        The grants stay and keep working, but the role catalog no longer lists the permission, so
+        this report is the only place an operator sees that these custom roles still grant it.
+        """
+        if not plan.hidden_custom_grants:
+            return
+
+        self._write_section_header(f"Custom role grants of hidden permissions ({len(plan.hidden_custom_grants)})")
+        for permission_id, role_ids in plan.hidden_custom_grants:
+            self._write_marked_line(
+                "!", f"{permission_id} is still granted by {', '.join(role_ids)}", self.style.WARNING
+            )
+        self.stdout.write(
+            self.style.WARNING(
+                "These grants keep working, but the UI no longer shows these permissions, so they can no "
+                "longer be seen or edited in these roles."
+            )
+        )
 
     def _report_definitions(self, plan) -> None:
         """Print the definition-metadata changes as one compact, interleaved diff.

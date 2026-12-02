@@ -108,6 +108,7 @@ class TestPermissionCatalogDependencies(CatalogTestCase):
             AuthzPermissionDependency.objects.create(permission=permission, depends_on=depends_on)
 
     def _by_identifier(self, scope_types):
+        """Return the permission catalog for the scope types, keyed by permission ID."""
         return {p.identifier: p for p in get_permission_catalog(scope_types)}
 
     def test_lists_direct_and_all_dependencies_sorted(self):

@@ -4,8 +4,6 @@ The catalog is read from the authz schema models, the same data the Casbin polic
 rendered from, using a constant number of queries (see ADR 0028).
 """
 
-from collections import defaultdict
-
 from openedx_authz.api.exceptions import RoleNotFoundError
 from openedx_authz.constants import DefinitionKind
 from openedx_authz.engine.schema.dependencies import all_dependencies
@@ -44,21 +42,11 @@ def get_permission_catalog(scope_types: list[str]) -> list[AuthzPermissionDefini
         .select_related("category")
         .order_by("namespace", "name")
     )
-    dependency_map = _get_dependency_map()
+    dependency_map = AuthzPermissionDependency.objects.dependency_map()
     for permission in permissions:
         permission.depends_on = sorted(dependency_map.get(permission.identifier, ()))
         permission.all_depends_on = sorted(all_dependencies((permission.identifier,), dependency_map))
     return permissions
-
-
-def _get_dependency_map() -> dict[str, list[str]]:
-    """Return each stored permission ID mapped to the IDs of its direct dependencies, in one query."""
-    dependency_map = defaultdict(list)
-    for namespace, name, depends_on_namespace, depends_on_name in AuthzPermissionDependency.objects.values_list(
-        "permission__namespace", "permission__name", "depends_on__namespace", "depends_on__name"
-    ):
-        dependency_map[f"{namespace}.{name}"].append(f"{depends_on_namespace}.{depends_on_name}")
-    return dict(dependency_map)
 
 
 def get_category_catalog(permissions: list[AuthzPermissionDefinition]) -> list[AuthzPermissionCategory]:

@@ -1352,6 +1352,33 @@ class TestRoleListView(ViewTestMixin):
         display_names = [r["display_name"] for r in response.data["results"]]
         self.assertEqual(display_names, sorted(display_names, key=str.lower))
 
+    def test_get_roles_lists_direct_and_indirect_dependencies(self):
+        """Each permission lists its direct dependencies apart from all of them.
+
+        Expected result:
+            - ``depends_on`` has only the direct dependency of ``delete_library``
+            - ``all_depends_on`` adds the dependency reached through ``edit_library``
+        """
+        delete_library = AuthzPermissionDefinition.objects.create(
+            namespace="content_libraries", name="delete_library", display_name="Delete library", scopes=["lib"]
+        )
+        AuthzPermissionDependency.objects.create(
+            permission=delete_library,
+            depends_on=AuthzPermissionDefinition.objects.get(namespace="content_libraries", name="edit_library"),
+        )
+
+        response = self.client.get(self.url, {"scope_types": "lib"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        by_permission = {p["id"]: p for p in response.data["permissions"]}
+        self.assertEqual(
+            by_permission["content_libraries.delete_library"]["depends_on"], ["content_libraries.edit_library"]
+        )
+        self.assertEqual(
+            by_permission["content_libraries.delete_library"]["all_depends_on"],
+            ["content_libraries.edit_library", "content_libraries.view_library"],
+        )
+
     def test_get_roles_permission_without_category(self):
         """A permission without a category is listed with a null category_id.
 

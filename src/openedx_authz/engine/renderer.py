@@ -121,6 +121,9 @@ class ChangePlan:
     unlinked_custom_grants: list[tuple[str, str, str]] = field(default_factory=list)
     # IDs of the custom roles that dropping the unlinked grants leaves with no permissions.
     emptied_custom_roles: list[str] = field(default_factory=list)
+    # (permission_id, custom role IDs) for each visible permission that this load hides while
+    # custom roles grant it. The grants stay (ADR 0038 §2), so the operator is only warned.
+    hidden_custom_grants: list[tuple[str, list[str]]] = field(default_factory=list)
 
     @property
     def unlinked_custom_rows(self) -> list[PolicyRow]:
@@ -246,10 +249,12 @@ class SchemaApplier:
         definitions = self._diff_definitions(schema) if schema is not None else {}
         unlinked_custom_grants: list[tuple[str, str, str]] = []
         emptied_custom_roles: list[str] = []
+        hidden_custom_grants: list[tuple[str, list[str]]] = []
         if schema is not None:
             unlinked = self._unlinked_custom_grants(schema)
             unlinked_custom_grants = self._sorted_grant_triples(unlinked)
             emptied_custom_roles = self._emptied_custom_roles(unlinked)
+            hidden_custom_grants = self._newly_hidden_custom_grants(schema)
 
         plan = ChangePlan(
             added_rows=added,
@@ -259,6 +264,7 @@ class SchemaApplier:
             blocking_assignments=blocking,
             unlinked_custom_grants=unlinked_custom_grants,
             emptied_custom_roles=emptied_custom_roles,
+            hidden_custom_grants=hidden_custom_grants,
             **definitions,
         )
         plan.unchanged = (
@@ -407,6 +413,7 @@ class SchemaApplier:
             )
         else:
             logger.info("Authz schema apply: policy rows unchanged; definitions synced.")
+        self._warn_hidden_custom_grants(plan.hidden_custom_grants)
 
         return ApplyResult(
             added=len(plan.added_rows),
@@ -511,6 +518,50 @@ class SchemaApplier:
             .values_list("role_id", flat=True)
             .distinct()
         )
+
+    @staticmethod
+    def _newly_hidden_custom_grants(schema: CompiledSchema) -> list[tuple[str, list[str]]]:
+        """Return the visible permissions that ``schema`` hides, with the custom roles that grant them.
+
+        Runs before the definitions are synced, so the stored rows still hold the previous ``hidden``
+        values. A permission already hidden before this load is not reported again.
+        """
+        hidden_categories = {
+            category_id for category_id, compiled in schema.categories.items() if compiled.definition.hidden
+        }
+        hidden_ids = [
+            permission_id
+            for permission_id, compiled in schema.permissions.items()
+            if compiled.definition.hidden or compiled.definition.category_id in hidden_categories
+        ]
+        if not hidden_ids:
+            return []
+        newly_hidden = schema_models.AuthzPermissionDefinition.objects.visible().with_identifiers(hidden_ids)
+        grants = (
+            schema_models.AuthzRolePermission.objects.user_defined()
+            .filter(permission__in=newly_hidden)
+            .select_related("role", "permission")
+        )
+        roles_by_permission: dict[str, set[str]] = {}
+        for grant in grants:
+            roles_by_permission.setdefault(grant.permission.identifier, set()).add(grant.role.role_id)
+        return [(permission_id, sorted(roles)) for permission_id, roles in sorted(roles_by_permission.items())]
+
+    @staticmethod
+    def _warn_hidden_custom_grants(hidden_custom_grants: list[tuple[str, list[str]]]) -> None:
+        """Log one warning per permission this load hid while custom roles still grant it.
+
+        The catalog no longer lists such a permission, so nobody can see that these roles still
+        grant it. The load does not fail, so deployments are not blocked.
+        """
+        for permission_id, role_ids in hidden_custom_grants:
+            logger.warning(
+                "Authz schema apply: permission %s is now hidden but is still granted by custom role(s): %s. "
+                "The grants keep working, but the UI no longer shows this permission, so it can no longer be "
+                "seen or edited in these roles.",
+                permission_id,
+                ", ".join(role_ids),
+            )
 
     @staticmethod
     def _unlinked_custom_grants_message(grants: list[tuple[str, str, str]]) -> str:

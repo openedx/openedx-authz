@@ -82,6 +82,7 @@ Consequences
 * The permissions of a hidden category can be hidden with one flag.
 * Permissions that must keep working but should not be offered, such as compatibility, internal or deprecated ones, can be kept for existing roles without appearing in the UI.
 * An administrator cannot see, and therefore cannot select, hidden permissions in a custom role, but roles that already grant them continue to work.
+* A schema load that hides a permission, or its category, that custom roles grant logs a warning that names the permission and those roles. The load does not fail.
 * API clients that need hidden permissions cannot discover them through the role catalog.
 * The schema models need a migration to store the flag.
 

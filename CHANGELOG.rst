@@ -76,6 +76,9 @@ Added
 * ``assign_role_to_subject_in_scope`` now raises ``CustomRoleNotFoundError`` for a custom role that
   does not exist or was removed. It assigns custom roles under the same lock as removing them, so
   an assignment cannot outlive a concurrent removal. Static role assignments are unchanged.
+* Added ``scope_display_name`` and ``org_display_name`` to each result of the
+  ``/api/authz/v1/assignments/`` endpoint. Unresolvable scopes and orgs, such as glob scopes or
+  deleted resources, return an empty string.
 * Added authorization schema version ``1.1``, with its own ``authz-schema-v1.1.json``. It adds an
   optional ``depends_on`` list to permissions (ADR 0034). Files of versions ``1.0`` and ``1.1`` can
   be loaded together. Validation rejects unknown dependencies, dependency cycles, dependencies that

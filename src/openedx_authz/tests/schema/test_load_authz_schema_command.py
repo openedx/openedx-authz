@@ -195,9 +195,26 @@ class TestApplyMode:
         assert "Custom roles left with no permissions (1)" in output
         assert "! custom_designer would have no permissions; its assignments stay" in output
 
-    @pytest.mark.parametrize("args", [pytest.param(("--dry-run",), id="dry-run"), pytest.param((), id="apply")])
-    def test_report_lists_custom_role_grants_of_hidden_permissions(self, args):
-        """Both modes name each newly hidden permission and the custom roles that still grant it."""
+    @pytest.mark.parametrize(
+        ("args", "consequence"),
+        [
+            pytest.param(
+                ("--dry-run",),
+                "the UI would no longer show these permissions, so they could no longer be seen or edited",
+                id="dry-run",
+            ),
+            pytest.param(
+                (),
+                "the UI no longer shows these permissions, so they can no longer be seen or edited",
+                id="apply",
+            ),
+        ],
+    )
+    def test_report_lists_custom_role_grants_of_hidden_permissions(self, args, consequence):
+        """Both modes name each newly hidden permission and the custom roles that still grant it.
+
+        A dry run hides nothing, so it words the consequence conditionally.
+        """
         plan = ChangePlan(
             permissions=DefinitionDiff(updated=["courses.manage_tags"]),
             hidden_custom_grants=[("courses.manage_tags", ["custom_designer", "custom_tagger"])],
@@ -209,7 +226,7 @@ class TestApplyMode:
 
         assert "Custom role grants of hidden permissions (1)" in output
         assert "! courses.manage_tags is still granted by custom_designer, custom_tagger" in output
-        assert "the UI no longer shows these permissions, so they can no longer be seen or edited" in output
+        assert consequence in output
 
     def test_report_omits_the_hidden_permissions_section_when_none_are_granted(self):
         """A plan with no hidden custom role grants prints no such section."""

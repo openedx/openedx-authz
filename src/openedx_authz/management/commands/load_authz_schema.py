@@ -279,7 +279,7 @@ class Command(BaseCommand):
         if not plan.hidden_custom_grants:
             return
 
-        self._write_section_header(f"Custom role grants of hidden permissions ({len(plan.hidden_custom_grants)})")
+        self._write_section_header(f"Custom role grants of newly hidden permissions ({len(plan.hidden_custom_grants)})")
         for permission_id, role_ids in plan.hidden_custom_grants:
             self._write_marked_line(
                 "!", f"{permission_id} is still granted by {', '.join(role_ids)}", self.style.WARNING

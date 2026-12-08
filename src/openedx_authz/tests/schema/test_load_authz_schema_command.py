@@ -224,7 +224,7 @@ class TestApplyMode:
             pipeline_cls.return_value.apply.return_value = ApplyResult(plan=plan)
             output = _run(*args)
 
-        assert "Custom role grants of hidden permissions (1)" in output
+        assert "Custom role grants of newly hidden permissions (1)" in output
         assert "! courses.manage_tags is still granted by custom_designer, custom_tagger" in output
         assert consequence in output
 
@@ -236,7 +236,7 @@ class TestApplyMode:
             output = _run("--dry-run")
 
         assert "permission: courses.manage_tags" in output
-        assert "hidden permissions" not in output
+        assert "newly hidden permissions" not in output
         assert "the UI no longer shows" not in output
 
     def test_applied_report_lists_force_removed_assignments(self):

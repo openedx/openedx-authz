@@ -2730,14 +2730,18 @@ class TestAssignmentsAPIView(ViewTestMixin):
             self.assertEqual(item["scope_display_name"], "Introduction to Computer Science")
             self.assertEqual(item["org_display_name"], "Organization One")
 
-    def test_display_names_resolved_for_inactive_org(self):
-        """Assignments on an inactive organization still show its name."""
+    def test_display_names_empty_for_inactive_org(self):
+        """Assignments on an inactive organization get no org display name, so the UI shows the short name."""
         org = self._create_named_org1()
         org.active = False
         org.save()
 
-        for item in self._get_items_for_scope("lib:Org1:LIB1"):
-            self.assertEqual(item["org_display_name"], "Organization One")
+        items = self._get_items_for_scope("lib:Org1:LIB1")
+
+        self.assertTrue(items)
+        for item in items:
+            self.assertEqual(item["org"], "Org1")
+            self.assertEqual(item["org_display_name"], "")
 
     def test_display_names_empty_for_missing_resources(self):
         """A scope with no backing library or organization gets empty display names."""

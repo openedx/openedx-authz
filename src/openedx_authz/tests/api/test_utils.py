@@ -24,9 +24,9 @@ class TestGetOrgDisplayNameMap(TestCase):
 
         self.assertEqual(result, {"AlphaU": "Alpha University", "BetaI": "Beta Institute"})
 
-    def test_includes_inactive_organizations(self):
-        """Inactive organizations still resolve, since existing assignments may point to them."""
-        self.assertEqual(get_org_display_name_map({"OldOrg"}), {"OldOrg": "Retired Organization"})
+    def test_omits_inactive_organizations(self):
+        """Inactive organizations are left out so callers fall back to the short name."""
+        self.assertEqual(get_org_display_name_map({"AlphaU", "OldOrg"}), {"AlphaU": "Alpha University"})
 
     def test_omits_unknown_organizations(self):
         """Short names without a matching organization are left out of the result."""

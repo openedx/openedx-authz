@@ -1,4 +1,13 @@
-# TODO: Revisit this proof of concept against Casbin's native ReBAC model.
+# TODO: Replace this proof of concept with Casbin-native relationship data.
+# Model each resource-to-scope edge as a ``g3`` grouping policy, for example
+# ``g3, lti-config^passport-123, course-v1^course-key, management_parent``.
+# Resource authorization could then join ``g3(resource, scope, relationship)``
+# with the existing scoped ``g`` role assignment instead of resolving parent
+# scopes and parsing namespaced strings in Python. The owning adapter must keep
+# those rows synchronized with its source-of-truth data, including creation,
+# deletion, and context changes. Decide separately how resource-action to
+# parent-action mappings should be represented, and preserve deny precedence,
+# before removing this resolver and matcher path.
 """Resource-aware authorization helpers.
 
 This module provides a small proof of concept for separating managed resources
@@ -52,7 +61,10 @@ class ResourceRelationshipResolver(Protocol):
 class ResourceRelationshipRegistry:
     """Registry of resource-type-specific relationship resolvers."""
 
-    # TODO: Replace action mappings plus scoped RBAC with first-class relationship tuples.
+    # TODO: Revisit action mappings when resource relationships move to g3.
+    # A g3 edge expresses resource-to-scope membership, but not which parent
+    # action authorizes a resource action. Keep that mapping separate or model
+    # it explicitly rather than overloading g2's action implications.
     _resolvers: dict[str, ResourceRelationshipResolver] = field(factory=dict)
     _action_mappings: dict[tuple[str, str], set[str]] = field(factory=dict)
 

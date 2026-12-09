@@ -30,6 +30,7 @@ permissions:
     icon: Settings
     depends_on:
       - courses.view_learner_course_status
+      - courses.view_gradebook
   - namespace: courses
     name: manage_bulk_learner_grading
     display_name: Manage bulk learner grading

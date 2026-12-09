@@ -34,8 +34,13 @@ from openedx_authz.authz import (
     COURSE_EDITOR,
     COURSE_STAFF,
     COURSES_LEGACY_BETA_TESTER_PERMISSIONS,
+    COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_GRADING,
     COURSES_VIEW_COURSE,
+    COURSES_VIEW_COURSE_INFO,
+    COURSES_VIEW_GRADEBOOK,
+    COURSES_VIEW_LEARNER_COURSE_STATUS,
     DELETE_LIBRARY,
     EDIT_LIBRARY_CONTENT,
     LIBRARY_ADMIN,
@@ -2130,6 +2135,71 @@ class TestRoleListViewCreate(CustomRoleViewTestMixin):
         self.assertIn(DELETE_LIBRARY.identifier, response.data["message"])
         self.assert_no_custom_role_created()
 
+    @data(
+        (
+            [COURSES_MANAGE_LEARNER_GRADING.identifier, COURSES_VIEW_LEARNER_COURSE_STATUS.identifier],
+            {
+                COURSES_MANAGE_LEARNER_GRADING.identifier: [
+                    COURSES_VIEW_COURSE_INFO.identifier,
+                    COURSES_VIEW_GRADEBOOK.identifier,
+                ],
+            },
+        ),
+        (
+            [
+                COURSES_MANAGE_BULK_LEARNER_GRADING.identifier,
+                COURSES_MANAGE_LEARNER_GRADING.identifier,
+                COURSES_VIEW_LEARNER_COURSE_STATUS.identifier,
+            ],
+            {
+                COURSES_MANAGE_BULK_LEARNER_GRADING.identifier: [
+                    COURSES_VIEW_COURSE_INFO.identifier,
+                    COURSES_VIEW_GRADEBOOK.identifier,
+                ],
+                COURSES_MANAGE_LEARNER_GRADING.identifier: [
+                    COURSES_VIEW_COURSE_INFO.identifier,
+                    COURSES_VIEW_GRADEBOOK.identifier,
+                ],
+            },
+        ),
+    )
+    @unpack
+    def test_learner_grading_without_the_gradebook_is_rejected(self, permissions, expected_missing):
+        """Test creating a course role that can change grades but not see them.
+
+        ``courses.manage_learner_grading`` depends on ``courses.view_gradebook``, which depends on
+        ``courses.view_course_info``. ``courses.manage_bulk_learner_grading`` gets both through
+        ``courses.manage_learner_grading``.
+
+        Expected result:
+            - Returns 400 BAD REQUEST with the gradebook and the course info in ``missing_dependencies``
+            - No role is created
+        """
+        response = self.post_role(scope_types=["course-v1"], permissions=permissions)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["missing_dependencies"], expected_missing)
+        self.assert_no_custom_role_created()
+
+    def test_learner_grading_with_the_gradebook_is_created(self):
+        """Test creating a course role that grades learners and lists every dependency.
+
+        Expected result:
+            - Returns 201 CREATED
+        """
+        permissions = [
+            COURSES_MANAGE_LEARNER_GRADING,
+            COURSES_VIEW_LEARNER_COURSE_STATUS,
+            COURSES_VIEW_GRADEBOOK,
+            COURSES_VIEW_COURSE_INFO,
+        ]
+
+        response = self.post_role(
+            scope_types=["course-v1"], permissions=[permission.identifier for permission in permissions]
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
     def test_name_of_a_static_role_is_taken(self):
         """Test reusing the stored name of a static role with a different case.
 
@@ -2473,6 +2543,43 @@ class TestRoleDetailViewUpdate(CustomRoleViewTestMixin):
             response.data["missing_dependencies"], {EDIT_LIBRARY_CONTENT.identifier: [VIEW_LIBRARY.identifier]}
         )
         self.assert_role_unchanged()
+
+    def test_dropping_the_gradebook_from_a_grading_role_is_rejected(self):
+        """Test an edit that keeps learner grading but drops the gradebook it depends on.
+
+        Expected result:
+            - Returns 400 BAD REQUEST with the gradebook in ``missing_dependencies``
+            - The permissions of the role are unchanged
+        """
+        granted = sorted(
+            permission.identifier
+            for permission in (
+                COURSES_MANAGE_LEARNER_GRADING,
+                COURSES_VIEW_LEARNER_COURSE_STATUS,
+                COURSES_VIEW_GRADEBOOK,
+                COURSES_VIEW_COURSE_INFO,
+            )
+        )
+        role = api.create_custom_role("Course Grader", "", "course-v1", granted)
+        url = reverse("openedx_authz:role-detail", args=[role.role_id])
+
+        response = self.patch_role(
+            {
+                "permissions": [
+                    COURSES_MANAGE_LEARNER_GRADING.identifier,
+                    COURSES_VIEW_LEARNER_COURSE_STATUS.identifier,
+                    COURSES_VIEW_COURSE_INFO.identifier,
+                ]
+            },
+            url=url,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data["missing_dependencies"],
+            {COURSES_MANAGE_LEARNER_GRADING.identifier: [COURSES_VIEW_GRADEBOOK.identifier]},
+        )
+        self.assertEqual(api.get_role_catalog_entry(role.role_id)["permissions"], granted)
 
     def test_user_count_counts_holders(self):
         """Test that the returned role counts its users, not its assignments.

@@ -42,6 +42,7 @@ BUILT_IN_G2_ROWS = LEGACY_LIBRARY_G2_ROWS | INSTRUCTOR_DASHBOARD_G2_ROWS
 SCOPES = {
     "lib": make_scope_key("lib", "lib:DependencyOrg:dependency_library"),
     "course-v1": make_scope_key("course-v1", "course-v1:DependencyOrg+Course+Run"),
+    "lti-config": make_scope_key("lti-config", "lti-config:DependencyOrg:dependency_config"),
 }
 
 

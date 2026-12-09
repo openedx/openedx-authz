@@ -277,6 +277,17 @@ roles:
       - content_libraries.reuse_library_content
       - content_libraries.view_library
       - content_libraries.view_library_team
+  lti_manager:
+    display_name: LTI Manager
+    description: Create and manage reusable LTI configurations within assigned organization or site scopes.
+    scopes:
+    - lti-config
+    icon: null
+    hidden: false
+    permissions:
+      lti_configuration:
+      - lti_config.create_config
+      - lti_config.manage_config
 permissions:
   content_libraries.create_library_collection:
     applet: content_libraries
@@ -1012,6 +1023,30 @@ permissions:
     icon: RemoveRedEye
     hidden: false
     depends_on: []
+  lti_config.create_config:
+    applet: lti_configuration
+    namespace: lti_config
+    name: create_config
+    display_name: Create LTI configurations
+    description: Create reusable LTI configurations in authorized course, organization, or site contexts.
+    category_id: lti_configuration_management
+    scopes:
+    - lti-config
+    icon: Add
+    hidden: false
+    depends_on: []
+  lti_config.manage_config:
+    applet: lti_configuration
+    namespace: lti_config
+    name: manage_config
+    display_name: Manage LTI configurations
+    description: View, edit, and archive reusable LTI configurations within authorized scopes.
+    category_id: lti_configuration_management
+    scopes:
+    - lti-config
+    icon: Settings
+    hidden: false
+    depends_on: []
 categories:
   course_access_content:
     applet: course_authoring
@@ -1132,4 +1167,10 @@ categories:
     display_name: Team
     description: Permissions for viewing and managing users who have access to the library.
     icon: Group
+    hidden: false
+  lti_configuration_management:
+    applet: lti_configuration
+    display_name: LTI configuration management
+    description: Permissions for creating and managing reusable LTI configurations.
+    icon: Settings
     hidden: false

@@ -8,3 +8,4 @@ from openedx_authz.applets.course_team_roles.constants import *
 from openedx_authz.applets.enrollments.constants import *
 from openedx_authz.applets.learner_administration.constants import *
 from openedx_authz.applets.learner_grading.constants import *
+from openedx_authz.applets.lti_configuration.constants import *

@@ -722,6 +722,7 @@ permissions:
     icon: Settings
     hidden: false
     depends_on:
+    - courses.view_gradebook
     - courses.view_learner_course_status
   courses.manage_library_updates:
     applet: course_authoring

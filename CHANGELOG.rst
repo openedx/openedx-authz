@@ -180,6 +180,15 @@ Changed
   missing dependencies to the ``permissions`` of each affected role, or to its ``add_permissions``
   extension. A file that redefines one of these permissions must also declare the same
   ``depends_on`` in a ``1.1`` file.
+* **Breaking**: ``courses.manage_learner_grading`` now also depends on ``courses.view_gradebook``, so
+  anyone who can change a learner's grades can see them (ADR 0034). Through it, a role that grants
+  ``courses.manage_learner_grading`` or ``courses.manage_bulk_learner_grading`` must also grant
+  ``courses.view_course_info``, and the role catalog lists both as dependencies. The built-in roles
+  already grant them. Creating or editing a custom role that grants learner grading without them
+  returns ``400`` with ``missing_dependencies``, and a role in a schema file outside this package
+  fails validation in ``load_authz_schema``; add ``courses.view_gradebook`` and
+  ``courses.view_course_info`` to migrate. Holders of an existing custom role that grants learner
+  grading without them get both through the dependency rows.
 * **Breaking**: ``courses.manage_learner_grading`` now covers grading tools for individual learners
   only. Use ``courses.manage_bulk_learner_grading`` for all learners. Course Staff, and custom roles
   that grant ``courses.manage_learner_grading``, do not get the new permission.

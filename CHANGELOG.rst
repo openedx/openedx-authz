@@ -214,6 +214,10 @@ Fixed
   conflict regardless of priority, matching schema validation; only ``role_extensions`` are resolved
   by priority. This aligns the compiler with ADR 0031 and removes a path where a higher-priority file
   could silently replace a role's base definition.
+* A policy reload no longer blocks permission checks on other threads. It loads a new enforcer and
+  swaps it in, and checks that overlap the reload use the previous policy, except on the thread
+  that made the change
+  (`#688 <https://github.com/openedx/openedx-authz/issues/688>`_).
 * ``AuthzEnforcer`` now builds and loads its enforcer under a lock and publishes it only after the
   first policy load. Before, two requests arriving together as a process's first could leave that
   process with an enforcer that never loaded its policy, so it refused role assignments and

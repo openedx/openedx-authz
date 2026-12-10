@@ -26,6 +26,7 @@ from casbin.util import key_match_func
 from casbin.util.log import DEFAULT_LOGGING, configure_logging
 from casbin_adapter.enforcer import initialize_enforcer
 from django.conf import settings
+from django.db import transaction
 
 from openedx_authz.engine.adapter import ExtendedAdapter
 from openedx_authz.models.engine import PolicyCacheControl
@@ -53,8 +54,9 @@ class AuthzEnforcer:
         enforcer = AuthzEnforcer()
         allowed = enforcer.enforce(user, resource, action)
 
-    Any of the two approaches will yield the same singleton enforcer instance.
-    Only ``get_enforcer()`` reloads the policy when it has changed since the last load.
+    Any of the two approaches will yield the same singleton enforcer instance, except that
+    ``get_enforcer()`` returns the thread's own enforcer while its transaction has uncommitted
+    policy writes. Only ``get_enforcer()`` reloads the policy when it has changed since the last load.
 
     Attributes:
         _enforcer (SyncedEnforcer): The singleton enforcer instance.
@@ -67,6 +69,7 @@ class AuthzEnforcer:
     _adapter = None
     _last_policy_loaded_version = None
     _init_lock = threading.Lock()
+    _local = threading.local()
 
     def __new__(cls):
         """Singleton pattern to ensure a single enforcer instance."""
@@ -232,13 +235,16 @@ class AuthzEnforcer:
         """Invalidate the current policy cache to force a reload on next check.
 
         This method updates the last modified version in the cache invalidation model
-        to a new UUID, indicating that the policy has changed.
+        to a new UUID, indicating that the policy has changed. Until the calling transaction
+        ends, this thread reads policy from its own enforcer instead of the shared one.
 
         Returns:
             None
         """
         new_version = uuid4()
         PolicyCacheControl.set_version(new_version)
+        cls._local.writes, cls._local.enforcer = cls._pending_writes() + 1, None
+        transaction.get_connection().on_commit(cls._forget_own_enforcer)
         logger.info(f"Invalidated policy cache to version {new_version}")
 
     @classmethod
@@ -246,8 +252,14 @@ class AuthzEnforcer:
         """Get the enforcer instance, creating it if needed.
 
         Returns:
-            SyncedEnforcer: The singleton enforcer instance.
+            SyncedEnforcer: The singleton enforcer instance, or this thread's own one while its
+            transaction has uncommitted policy writes.
         """
+        if cls._pending_writes():
+            if cls._local.enforcer is None:
+                cls._local.enforcer = cls.new_enforcer()
+            return cls._local.enforcer
+
         cls._ensure_enforcer()
 
         # (re)load policy if needed
@@ -256,6 +268,30 @@ class AuthzEnforcer:
         cls.configure_enforcer_auto_save_and_load()
 
         return cls._enforcer
+
+    @classmethod
+    def new_enforcer(cls) -> SyncedEnforcer:
+        """Build an enforcer that is not shared, loaded through this thread's connection."""
+        enforcer = cls._initialize_enforcer()
+        enforcer.load_policy()
+        return enforcer
+
+    @classmethod
+    def _pending_writes(cls) -> int:
+        """Count this thread's policy writes that have not committed or rolled back yet."""
+        writes = getattr(cls._local, "writes", 0)
+        if not writes:
+            return 0
+        callbacks = transaction.get_connection().run_on_commit
+        pending = sum(entry[1] is cls._forget_own_enforcer for entry in callbacks)
+        if pending < writes:
+            cls._local.writes, cls._local.enforcer = pending, None
+        return pending
+
+    @staticmethod
+    def _forget_own_enforcer() -> None:
+        """Drop this thread's own enforcer once its writes have committed."""
+        AuthzEnforcer._local.writes, AuthzEnforcer._local.enforcer = 0, None
 
     @classmethod
     def get_adapter(cls) -> ExtendedAdapter:

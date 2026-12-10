@@ -385,7 +385,7 @@ class TestCreateCustomRole(CustomRoleTestCase):
         self.assertFalse(AuthzRoleDefinition.objects.user_defined().exists())
         self.assertFalse(AuthzRolePermission.objects.user_defined().exists())
         self.assertFalse(self.stored_policy_rows("custom_designer").exists())
-        self.assertNotEqual(PolicyCacheControl.get().version, version_before)
+        self.assertEqual(PolicyCacheControl.get().version, version_before)
 
     def test_takes_the_policy_write_lock(self):
         """Creating a role excludes concurrent schema deployments and other role changes."""
@@ -841,7 +841,7 @@ class TestRemoveCustomRole(CustomRoleTestCase):
         self.assertEqual(AuthzRolePermission.objects.filter(role=role).count(), 2)
         self.assertIsNone(AuthzRoleDefinition.objects.get(pk=role.pk).removed_at)
         signal.send_event.assert_not_called()
-        self.assertNotEqual(PolicyCacheControl.get().version, version_before)
+        self.assertEqual(PolicyCacheControl.get().version, version_before)
         self.assertTrue(self.is_allowed(VIEW_LIBRARY))
         self.assertTrue(self.is_allowed(EDIT_LIBRARY_CONTENT))
 

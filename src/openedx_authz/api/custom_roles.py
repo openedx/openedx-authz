@@ -5,16 +5,24 @@ permission, and the matching Casbin ``p`` rows. Every change updates those three
 transaction, under the same lock as schema deployments, and takes effect for every holder of the
 role as soon as the policy cache is invalidated.
 
-This module only changes definitions. Who may call it, the REST contract and the audit trail of
-role changes are decided elsewhere.
+Every change also sends a ``ROLE_DEFINITION_*`` event once the transaction commits, which the audit
+handler records (ADR 0037). Who may call this module and the REST contract are decided elsewhere.
 """
 
 import re
 import unicodedata
-from collections.abc import Collection, Iterator, Sequence
+import uuid
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 
+from crum import get_current_user
+from django.db import transaction
 from django.utils import timezone
+from openedx_events.authz.data import RoleDefinitionChangeData as RoleDefinitionChangeEventData
+from openedx_events.authz.data import RoleDefinitionData as RoleDefinitionEventData
+from openedx_events.authz.data import RoleDescriptionChangeData as RoleDescriptionChangeEventData
+from openedx_events.authz.signals import ROLE_DEFINITION_CREATED, ROLE_DEFINITION_DELETED, ROLE_DEFINITION_UPDATED
+from openedx_events.tooling import OpenEdxPublicSignal
 
 from openedx_authz.api.data import RoleData
 from openedx_authz.api.exceptions import (
@@ -132,6 +140,7 @@ def create_custom_role(
     _validate_description(description)
     _validate_text("scope type", scope_type)
     display_name = _clean_display_name(display_name)
+    change = _RoleChange()
     with _writing_custom_roles() as policy_store:
         _check_display_name_is_free(display_name)
         resolved = _resolve_permissions(permissions, [scope_type])
@@ -144,6 +153,9 @@ def create_custom_role(
             definition_kind=DefinitionKind.USER_DEFINED.value,
         )
         _add_grants(policy_store, role, resolved)
+        # .. event_implemented_name: ROLE_DEFINITION_CREATED
+        # .. event_type: org.openedx.authz.role_definition.created
+        change.send_on_commit(ROLE_DEFINITION_CREATED, change.definition(role))
     return role
 
 
@@ -178,9 +190,12 @@ def update_custom_role(
     """Change the description or the permissions of a custom role.
 
     The role ID, name and scope type stay as they were. Permissions that are added or dropped
-    reach every holder of the role right away. Any edit, including a permissions-only one, sets
-    the role's ``updated_at``. Permissions hidden after the role granted them stay granted, since
-    clients cannot see or send them (ADR 0038).
+    reach every holder of the role right away. Permissions hidden after the role granted them stay
+    granted, since clients cannot see or send them (ADR 0038). An edit that changes the
+    description or the permissions, including a permissions-only one, sets the role's
+    ``updated_at`` and sends ``ROLE_DEFINITION_UPDATED`` once it commits. An edit that changes
+    nothing leaves the role as it was: ``updated_at`` stays (ADR 0036 §3) and no event is sent
+    (ADR 0037).
 
     Args:
         role_id (str): The ID of the custom role.
@@ -206,15 +221,35 @@ def update_custom_role(
         raise InvalidCustomRoleError("Give a description or permissions to change.")
     if description is not None:
         _validate_description(description)
+    change = _RoleChange()
     with _writing_custom_roles() as policy_store:
         role = _get_active_custom_role(role_id)
+        description_change = None
+        if description is not None and description != role.description:
+            description_change = RoleDescriptionChangeEventData(old=role.description, new=description)
+        added, removed = [], []
         if permissions is not None:
             resolved = _resolve_permissions(permissions, role.scopes)
             _check_dependencies(resolved, kept_hidden=_hidden_grants(role))
-            _replace_grants(policy_store, role, resolved)
-        if description is not None:
-            role.description = description
-        role.save(update_fields=["description", "updated_at"])
+            added, removed = _replace_grants(policy_store, role, resolved)
+        # An edit that changes nothing keeps updated_at and sends no event, so it leaves no record.
+        if description_change or added or removed:
+            if description_change:
+                role.description = description
+            role.save(update_fields=["description", "updated_at"])
+            # .. event_implemented_name: ROLE_DEFINITION_UPDATED
+            # .. event_type: org.openedx.authz.role_definition.updated
+            change.send_on_commit(
+                ROLE_DEFINITION_UPDATED,
+                RoleDefinitionChangeEventData(
+                    change_id=change.change_id,
+                    role=_role_key(role),
+                    description=description_change,
+                    permissions_added=added,
+                    permissions_removed=removed,
+                    actor_id=change.actor_id,
+                ),
+            )
     return role
 
 
@@ -233,16 +268,23 @@ def remove_custom_role(role_id: str, *, delete_assignments: bool = False) -> Non
         StaticRoleError: If the role is a static role.
         CustomRoleHasAssignmentsError: If the role has assignments and ``delete_assignments`` is false.
     """
+    change = _RoleChange()
     with _writing_custom_roles() as policy_store:
         role = _get_active_custom_role(role_id)
         assignments = get_role_assignments(role=RoleData(external_key=role_id))
         if assignments and not delete_assignments:
             raise CustomRoleHasAssignmentsError(role_id, len(assignments))
+        snapshot = change.definition(role)
         for assignment in assignments:
-            unassign_role_from_subject_in_scope(assignment.subject, assignment.roles[0], assignment.scope)
+            unassign_role_from_subject_in_scope(
+                assignment.subject, assignment.roles[0], assignment.scope, role_change_id=change.change_id
+            )
         _remove_grants(policy_store, role, list(role.role_permissions.select_related("permission")))
         role.removed_at = timezone.now()
         role.save(update_fields=["removed_at", "updated_at"])
+        # .. event_implemented_name: ROLE_DEFINITION_DELETED
+        # .. event_type: org.openedx.authz.role_definition.deleted
+        change.send_on_commit(ROLE_DEFINITION_DELETED, snapshot)
 
 
 @contextmanager
@@ -266,6 +308,53 @@ def _writing_custom_roles() -> Iterator[PolicyStore]:
     except Exception:
         AuthzEnforcer.invalidate_policy_cache()
         raise
+
+
+class _RoleChange:
+    """One change to a custom role, identified before any write (ADR 0037).
+
+    The change ID and the actor are taken when the change starts, so the role event and every
+    assignment event the change causes carry the same ``change_id``, whatever order the handlers
+    run in.
+    """
+
+    def __init__(self) -> None:
+        self.change_id = str(uuid.uuid4())
+        self.actor_id = getattr(get_current_user(), "id", None)
+
+    def definition(self, role: AuthzRoleDefinition) -> RoleDefinitionEventData:
+        """Return the full role, as sent when it is created or removed.
+
+        The permissions include every grant the role holds, including hidden permissions it kept
+        (ADR 0038), so the event shows what the role actually granted. Call it before removing
+        the grants of a role that is being removed.
+        """
+        return RoleDefinitionEventData(
+            change_id=self.change_id,
+            role=_role_key(role),
+            display_name=role.display_name,
+            description=role.description,
+            scope_types=list(role.scopes),
+            permissions=_permission_ids(role.role_permissions.select_related("permission")),
+            actor_id=self.actor_id,
+        )
+
+    @staticmethod
+    def send_on_commit(
+        signal: OpenEdxPublicSignal, event: RoleDefinitionEventData | RoleDefinitionChangeEventData
+    ) -> None:
+        """Send the role event once the transaction commits, so a rolled-back change sends nothing."""
+        transaction.on_commit(lambda: signal.send_event(role_definition=event))
+
+
+def _role_key(role: AuthzRoleDefinition) -> str:
+    """Return the namespaced key of the role, as the events and audit records store it."""
+    return RoleData(external_key=role.role_id).namespaced_key
+
+
+def _permission_ids(grants: Iterable[AuthzRolePermission]) -> list[str]:
+    """Return the sorted, distinct permission IDs of the grants."""
+    return sorted({grant.permission.identifier for grant in grants})
 
 
 def _validate_text(field: str, value: object) -> None:
@@ -408,11 +497,14 @@ def _check_dependencies(permissions: Sequence[AuthzPermissionDefinition], kept_h
 
 def _replace_grants(
     policy_store: PolicyStore, role: AuthzRoleDefinition, permissions: Sequence[AuthzPermissionDefinition]
-) -> None:
+) -> tuple[list[str], list[str]]:
     """Make the role's visible grants match the given permissions, changing only what differs.
 
     Grants of hidden permissions are kept. Clients cannot see or send hidden permissions, so the
     new list never names them, and hiding must not change permission checks (ADR 0038).
+
+    Returns:
+        tuple[list[str], list[str]]: The sorted IDs of the permissions added and removed.
     """
     current = list(
         role.role_permissions.filter(permission__in=AuthzPermissionDefinition.objects.visible()).select_related(
@@ -421,8 +513,11 @@ def _replace_grants(
     )
     wanted = {permission.pk for permission in permissions}
     granted = {grant.permission_id for grant in current}
-    _remove_grants(policy_store, role, [grant for grant in current if grant.permission_id not in wanted])
-    _add_grants(policy_store, role, [permission for permission in permissions if permission.pk not in granted])
+    dropped = [grant for grant in current if grant.permission_id not in wanted]
+    new = [permission for permission in permissions if permission.pk not in granted]
+    _remove_grants(policy_store, role, dropped)
+    _add_grants(policy_store, role, new)
+    return sorted({permission.identifier for permission in new}), _permission_ids(dropped)
 
 
 def _add_grants(

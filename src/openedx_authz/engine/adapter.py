@@ -78,6 +78,11 @@ class ExtendedAdapter(Adapter, FilteredAdapter):
         """
         return True
 
+    def load_policy(self, model: Model) -> None:
+        """Load all policy rules, letting database errors propagate so the enforcer keeps its policy."""
+        for line in CasbinRule.objects.using(self.db_alias).all():
+            persist.load_policy_line(str(line), model)
+
     def load_filtered_policy(
         self,
         model: Model,

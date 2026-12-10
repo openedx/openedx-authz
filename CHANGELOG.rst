@@ -219,6 +219,11 @@ Fixed
   process with an enforcer that never loaded its policy, so it refused role assignments and
   permission checks until the next authz write
   (`#671 <https://github.com/openedx/openedx-authz/issues/671>`_).
+* Role and custom role changes now reach the shared policy only when their transaction commits.
+  Before, other threads saw them before commit, and a rolled-back change stayed in memory. The
+  thread that made the change still sees it until its transaction ends. ``unassign_all_roles_from_user``
+  now bumps the policy version, so other processes see the removal, and ``unassign_role_from_user``
+  returns a bool (`#689 <https://github.com/openedx/openedx-authz/issues/689>`_).
 * Migration ``0007_coursescope`` no longer fails with MySQL error 3780 when the platform's course table has a collation other than ``utf8mb4_unicode_ci``, because on MySQL it gives ``course_overview_id`` the collation of the course column it references before creating the foreign key (`#593 <https://github.com/openedx/openedx-authz/issues/593>`_). Databases where an earlier run of ``0007`` failed need the steps in :doc:`Recover From Failed Course Scope Migrations </how-tos/recover-failed-course-scope-migrations>` first.
 
 Changed

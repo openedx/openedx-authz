@@ -21,7 +21,7 @@ permissions:
     category_id: course_access_content
     scopes:
       - course-v1
-    icon: remove_red_eye
+    icon: visibility
   - namespace: courses
     name: view_learner_course_status
     display_name: View learner course status
@@ -29,7 +29,7 @@ permissions:
     category_id: course_access_content
     scopes:
       - course-v1
-    icon: remove_red_eye
+    icon: visibility
   - namespace: courses
     name: view_learner_extensions
     display_name: View learner extensions
@@ -37,7 +37,7 @@ permissions:
     category_id: course_learner_extensions
     scopes:
       - course-v1
-    icon: remove_red_eye
+    icon: visibility
   - namespace: courses
     name: manage_learner_extensions
     display_name: Manage learner extensions
@@ -55,7 +55,7 @@ permissions:
     category_id: course_cohorts_content_groups
     scopes:
       - course-v1
-    icon: remove_red_eye
+    icon: visibility
   - namespace: courses
     name: manage_cohorts
     display_name: Manage cohorts

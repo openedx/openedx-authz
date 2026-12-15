@@ -17,7 +17,7 @@ permissions:
     category_id: course_learner_grading
     scopes:
       - course-v1
-    icon: remove_red_eye
+    icon: visibility
     depends_on:
       - courses.view_course_info
   - namespace: courses

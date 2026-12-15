@@ -32,7 +32,7 @@ permissions:
     category_id: library
     scopes:
       - lib
-    icon: remove_red_eye
+    icon: visibility
   - namespace: content_libraries
     name: manage_library_tags
     display_name: Manage tags
@@ -91,7 +91,7 @@ permissions:
     category_id: library_team
     scopes:
       - lib
-    icon: remove_red_eye
+    icon: visibility
   - namespace: content_libraries
     name: manage_library_team
     display_name: Manage

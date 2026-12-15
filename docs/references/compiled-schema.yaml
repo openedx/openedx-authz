@@ -405,7 +405,7 @@ permissions:
     category_id: library
     scopes:
     - lib
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   content_libraries.view_library_team:
@@ -417,7 +417,7 @@ permissions:
     category_id: library_team
     scopes:
     - lib
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.create_files:
@@ -804,7 +804,7 @@ permissions:
     category_id: course_advanced_settings_certificates
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_certificates:
@@ -816,7 +816,7 @@ permissions:
     category_id: course_advanced_settings_certificates
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_checklists:
@@ -828,7 +828,7 @@ permissions:
     category_id: course_access_content
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_cohorts:
@@ -840,7 +840,7 @@ permissions:
     category_id: course_cohorts_content_groups
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_course:
@@ -852,7 +852,7 @@ permissions:
     category_id: course_access_content
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_course_info:
@@ -864,7 +864,7 @@ permissions:
     category_id: course_access_content
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_course_team:
@@ -876,7 +876,7 @@ permissions:
     category_id: course_team
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_course_updates:
@@ -888,7 +888,7 @@ permissions:
     category_id: course_updates_handouts
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_enrollments:
@@ -900,7 +900,7 @@ permissions:
     category_id: course_enrollments
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_files:
@@ -912,7 +912,7 @@ permissions:
     category_id: course_files
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_gradebook:
@@ -924,7 +924,7 @@ permissions:
     category_id: course_learner_grading
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on:
     - courses.view_course_info
@@ -937,7 +937,7 @@ permissions:
     category_id: course_grading_settings
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_group_configurations:
@@ -949,7 +949,7 @@ permissions:
     category_id: course_cohorts_content_groups
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_learner_course_status:
@@ -961,7 +961,7 @@ permissions:
     category_id: course_access_content
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_learner_extensions:
@@ -973,7 +973,7 @@ permissions:
     category_id: course_learner_extensions
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_library_updates:
@@ -985,7 +985,7 @@ permissions:
     category_id: course_library_updates
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_pages_and_resources:
@@ -997,7 +997,7 @@ permissions:
     category_id: course_pages_resources
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
   courses.view_schedule_and_details:
@@ -1009,7 +1009,7 @@ permissions:
     category_id: course_schedule_details
     scopes:
     - course-v1
-    icon: remove_red_eye
+    icon: visibility
     hidden: false
     depends_on: []
 categories:

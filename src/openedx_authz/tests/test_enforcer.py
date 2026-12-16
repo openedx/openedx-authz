@@ -11,18 +11,23 @@ from unittest import mock
 from uuid import uuid4
 
 from casbin import SyncedEnforcer
+from casbin_adapter.models import CasbinRule
 from ddt import data as ddt_data
 from ddt import ddt
 from django.conf import settings
 from django.db import connections
 from django.test import TestCase, TransactionTestCase, override_settings
 
+from openedx_authz.api.users import is_user_allowed
+from openedx_authz.authz import DELETE_LIBRARY, LIBRARY_ADMIN
+from openedx_authz.engine.adapter import ExtendedAdapter
 from openedx_authz.engine.enforcer import AuthzEnforcer
 from openedx_authz.engine.filter import Filter
 from openedx_authz.models.engine import PolicyCacheControl
 from openedx_authz.tests.test_utils import (
     AuthzEnforcerTestMixin,
     make_action_key,
+    make_library_key,
     make_role_key,
     make_scope_key,
     make_user_key,
@@ -799,3 +804,104 @@ class TestEnforcerConcurrentInitialization(AuthzEnforcerTestMixin, TransactionTe
 
         self._assert_loaded_singleton()
         start.assert_called_once_with(30)
+
+
+@override_settings(CASBIN_AUTO_LOAD_POLICY_INTERVAL=0)
+class TestPolicyReloadSwap(AuthzEnforcerTestMixin, TransactionTestCase):
+    """A reload loads a new enforcer while other threads keep using the current one."""
+
+    LIB = "lib:Org1:math_101"
+
+    def setUp(self):
+        """Store the static policies and make alice a library admin."""
+        super().setUp()
+        enforcer = AuthzEnforcer.get_enforcer()
+        seed_static_authorization_policies(enforcer)
+        self.row = [LIBRARY_ADMIN.namespaced_key, make_library_key(self.LIB)]
+        enforcer.add_role_for_user_in_domain(make_user_key("alice"), *self.row)
+        self.results = []
+
+    def _check(self, user):
+        """Record whether ``user`` may delete the library."""
+        self.results.append(is_user_allowed(user, DELETE_LIBRARY.identifier, self.LIB))
+        connections.close_all()
+
+    def _during_reload(self, target, reached):
+        """Run ``target`` on a thread while a reload is blocked; ``reached`` must be set meanwhile."""
+        started, release = threading.Event(), threading.Event()
+        real_load = ExtendedAdapter.load_policy
+
+        def blocked_load(adapter, model):
+            started.set()
+            release.wait(timeout=10)
+            real_load(adapter, model)
+
+        AuthzEnforcer.invalidate_policy_cache()
+        reload = threading.Thread(target=lambda: (AuthzEnforcer.get_enforcer(), connections.close_all()))
+        threads = [reload, threading.Thread(target=target)]
+        with mock.patch.object(ExtendedAdapter, "load_policy", blocked_load):
+            reload.start()
+            self.assertTrue(started.wait(timeout=10))
+            threads[1].start()
+            in_time = reached.wait(timeout=5)
+            release.set()
+            for thread in threads:
+                thread.join(timeout=10)
+        self.assertTrue(in_time)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+
+    def test_check_does_not_wait_for_reload(self):
+        """A check on another thread returns while a reload is blocked mid-load."""
+        checked = threading.Event()
+        self._during_reload(lambda: (self._check("alice"), checked.set()), checked)
+        self.assertEqual(self.results, [True])
+
+    def test_writer_waits_for_reload(self):
+        """A thread that changed the policy waits for a running reload, then sees its change."""
+        lock, waiting = threading.Lock(), threading.Event()
+
+        def acquire(blocking=True):
+            if blocking:
+                waiting.set()
+            return lock.acquire(blocking)
+
+        def write_and_check():
+            CasbinRule.objects.create(ptype="g", v0=make_user_key("bob"), v1=self.row[0], v2=self.row[1])
+            AuthzEnforcer.invalidate_policy_cache()
+            other = threading.Thread(target=lambda: (AuthzEnforcer.invalidate_policy_cache(), connections.close_all()))
+            other.start()
+            other.join(timeout=10)
+            self._check("bob")
+
+        with mock.patch.object(AuthzEnforcer, "_reload_lock", mock.Mock(acquire=acquire, release=lock.release)):
+            self._during_reload(write_and_check, waiting)
+        self.assertEqual(self.results, [True])
+
+    def test_no_second_load_after_waiting(self):
+        """A thread that gets the lock after another thread reloaded does not load again."""
+        # pylint: disable=protected-access
+        AuthzEnforcer.invalidate_policy_cache()
+        current, version = AuthzEnforcer._enforcer, AuthzEnforcer._get_or_init_policy_version()
+        lock = threading.Lock()
+
+        def acquire(blocking=True):
+            AuthzEnforcer._last_policy_loaded_version = version
+            return lock.acquire(blocking)
+
+        with mock.patch.object(AuthzEnforcer, "_reload_lock", mock.Mock(acquire=acquire, release=lock.release)):
+            with mock.patch.object(ExtendedAdapter, "load_policy") as load:
+                AuthzEnforcer.load_policy_if_needed()
+        load.assert_not_called()
+        self.assertIs(AuthzEnforcer._enforcer, current)
+
+    def test_failed_reload_keeps_current_enforcer(self):
+        """A reload that raises keeps the current enforcer and version, and frees the lock."""
+        # pylint: disable=protected-access
+        current, version = AuthzEnforcer._enforcer, AuthzEnforcer._last_policy_loaded_version
+        AuthzEnforcer.invalidate_policy_cache()
+        with mock.patch.object(ExtendedAdapter, "load_policy", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                AuthzEnforcer.get_enforcer()
+        self.assertIs(AuthzEnforcer._enforcer, current)
+        self.assertEqual(AuthzEnforcer._last_policy_loaded_version, version)
+        self.assertFalse(AuthzEnforcer._reload_lock.locked())

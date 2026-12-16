@@ -3,6 +3,7 @@
 from casbin_adapter.models import CasbinRule
 from django.test import TestCase
 
+from openedx_authz.api.catalog import get_permission_catalog
 from openedx_authz.engine.enforcer import AuthzEnforcer
 from openedx_authz.engine.schema.pipeline import SchemaPipeline
 from openedx_authz.models.schema import AuthzPermissionDependency
@@ -31,6 +32,7 @@ LEGACY_LIBRARY_G2_ROWS = {
 # The dependencies between the Instructor Dashboard permissions.
 INSTRUCTOR_DASHBOARD_G2_ROWS = {
     ("courses.manage_learner_grading", "courses.view_learner_course_status"),
+    ("courses.manage_learner_grading", "courses.view_gradebook"),
     ("courses.manage_learner_extensions", "courses.view_learner_course_status"),
     ("courses.manage_bulk_learner_grading", "courses.manage_learner_grading"),
     ("courses.view_gradebook", "courses.view_course_info"),
@@ -141,8 +143,22 @@ class TestEnforcementMatchesRolePermissions(AuthzEnforcerTestMixin, TestCase):
         assert enforcer.enforce(user, make_action_key("content_libraries.view_library"), scope)
         assert not enforcer.enforce(user, make_action_key("content_libraries.view_library_team"), scope)
 
+    def test_learner_grading_includes_the_gradebook(self):
+        """A role with only the learner grading permission can also see the grades it changes."""
+        enforcer = AuthzEnforcer.get_enforcer()
+        user, role = make_user_key("learner_grader"), make_role_key("learner_grader_role")
+        scope = SCOPES["course-v1"]
+        enforcer.add_policy(role, make_action_key("courses.manage_learner_grading"), "course-v1^*", "allow")
+        enforcer.add_grouping_policy(user, role, scope)
+
+        assert enforcer.enforce(user, make_action_key("courses.view_learner_course_status"), scope)
+        assert enforcer.enforce(user, make_action_key("courses.view_gradebook"), scope)
+        assert enforcer.enforce(user, make_action_key("courses.view_course_info"), scope)
+        assert not enforcer.enforce(user, make_action_key("courses.manage_bulk_learner_grading"), scope)
+
     def test_bulk_grading_includes_its_direct_and_indirect_dependencies(self):
-        """A role with only the bulk grading permission can also grade one learner and view their status."""
+        """A role with only the bulk grading permission can also grade one learner, view their status and the
+        gradebook, and view the course info the gradebook depends on."""
         enforcer = AuthzEnforcer.get_enforcer()
         user, role = make_user_key("bulk_grader"), make_role_key("bulk_grader_role")
         scope = SCOPES["course-v1"]
@@ -151,7 +167,9 @@ class TestEnforcementMatchesRolePermissions(AuthzEnforcerTestMixin, TestCase):
 
         assert enforcer.enforce(user, make_action_key("courses.manage_learner_grading"), scope)
         assert enforcer.enforce(user, make_action_key("courses.view_learner_course_status"), scope)
-        assert not enforcer.enforce(user, make_action_key("courses.view_course_info"), scope)
+        assert enforcer.enforce(user, make_action_key("courses.view_gradebook"), scope)
+        assert enforcer.enforce(user, make_action_key("courses.view_course_info"), scope)
+        assert not enforcer.enforce(user, make_action_key("courses.view_enrollments"), scope)
 
     def test_only_course_admin_can_grade_all_learners(self):
         """Course Staff can grade one learner at a time, and only Course Admin can grade all of them."""
@@ -168,3 +186,41 @@ class TestEnforcementMatchesRolePermissions(AuthzEnforcerTestMixin, TestCase):
                     enforcer.enforce(user, make_action_key("courses.manage_bulk_learner_grading"), scope)
                     is can_grade_all_learners
                 )
+
+
+class TestLearnerGradingDependenciesInCatalog(AuthzEnforcerTestMixin, TestCase):
+    """The role catalog lists the gradebook as a dependency of the learner grading permissions."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """Apply the built-in schema once for the class."""
+        super().setUpTestData()
+        SchemaPipeline().apply()
+
+    def test_learner_grading_depends_on_the_gradebook(self):
+        """``courses.manage_learner_grading`` depends on the gradebook directly and on the course info through it."""
+        permission = self.catalog()["courses.manage_learner_grading"]
+
+        assert permission.depends_on == ["courses.view_gradebook", "courses.view_learner_course_status"]
+        assert permission.all_depends_on == [
+            "courses.view_course_info",
+            "courses.view_gradebook",
+            "courses.view_learner_course_status",
+        ]
+
+    def test_bulk_learner_grading_inherits_the_gradebook(self):
+        """``courses.manage_bulk_learner_grading`` gets the gradebook and the course info as indirect dependencies."""
+        permission = self.catalog()["courses.manage_bulk_learner_grading"]
+
+        assert permission.depends_on == ["courses.manage_learner_grading"]
+        assert permission.all_depends_on == [
+            "courses.manage_learner_grading",
+            "courses.view_course_info",
+            "courses.view_gradebook",
+            "courses.view_learner_course_status",
+        ]
+
+    @staticmethod
+    def catalog():
+        """Return the course permission catalog, keyed by permission ID."""
+        return {permission.identifier: permission for permission in get_permission_catalog(["course-v1"])}

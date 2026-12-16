@@ -307,8 +307,8 @@ class SchemaApplier:
         with no permissions stays, with its assignments.
 
         If the write fails, the transaction rolls back and the policy cache is
-        invalidated so the enforcer reloads the last committed state rather than
-        keeping the uncommitted in-memory rows (ADR 0018 §5).
+        invalidated, so an injected enforcer that kept the uncommitted rows reloads
+        the last committed state (ADR 0018 §5).
 
         Concurrency (ADR 0018 §8): the whole read-modify-write cycle runs inside
         :func:`~openedx_authz.engine.policy.serialized_policy_update`, which takes an exclusive row lock as the
@@ -393,12 +393,9 @@ class SchemaApplier:
             # rollbacks.
             raise
         except Exception:
-            # The transaction rolled back the database, but add_policy_row/
-            # remove_policy_row already mutated the enforcer's in-memory model, so
-            # this process would keep enforcing rows the database no longer has.
-            # The in-transaction bump above was rolled back too, so bump again
-            # here — outside the rolled-back block, where it commits — to force a
-            # reload from the committed (pre-apply) state (ADR 0018 §5).
+            # An injected enforcer keeps the rows the rollback discarded, and the
+            # in-transaction bump rolled back too, so bump again here, where it
+            # commits (ADR 0018 §5).
             AuthzEnforcer.invalidate_policy_cache()
             logger.exception("Authz schema apply failed; policy cache invalidated to force a reload.")
             raise

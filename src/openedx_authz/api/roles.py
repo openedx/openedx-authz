@@ -30,6 +30,7 @@ from openedx_authz.api.exceptions import CustomRoleNotFoundError
 from openedx_authz.api.permissions import get_permission_from_policy
 from openedx_authz.constants import CUSTOM_ROLE_ID_PREFIX
 from openedx_authz.engine.enforcer import AuthzEnforcer
+from openedx_authz.engine.filter import Filter
 from openedx_authz.engine.policy import policy_write_lock
 from openedx_authz.models import ExtendedCasbinRule
 from openedx_authz.models.core import RoleAssignmentAudit
@@ -249,17 +250,15 @@ def _ensure_active_custom_role(role: RoleData) -> None:
 
 def _add_role_assignment(subject: SubjectData, role: RoleData, scope: ScopeData) -> bool:
     """Add the grouping policy and its ExtendedCasbinRule, and send ROLE_ASSIGNMENT_CREATED on commit."""
-    enforcer = AuthzEnforcer.get_enforcer()
     adapter = AuthzEnforcer.get_adapter()
+    rule = (subject.namespaced_key, role.namespaced_key, scope.namespaced_key)
 
     with transaction.atomic():
-        role_assignment = enforcer.add_role_for_user_in_domain(
-            subject.namespaced_key,
-            role.namespaced_key,
-            scope.namespaced_key,
-        )
-        if not role_assignment:
+        stored = adapter.query_policy(Filter(ptype=["g"], v0=[rule[0]], v1=[rule[1]], v2=[rule[2]]))
+        # Compare exactly: MySQL matches the filter ignoring case and accents.
+        if rule in stored.values_list("v0", "v1", "v2"):
             return False
+        adapter.add_policy("g", "g", list(rule))
         extended_rule = ExtendedCasbinRule.create_based_on_policy(
             subject,
             role,
@@ -268,6 +267,7 @@ def _add_role_assignment(subject: SubjectData, role: RoleData, scope: ScopeData)
         )
         if not extended_rule:
             raise Exception("Failed to create ExtendedCasbinRule for the assignment")
+        AuthzEnforcer.invalidate_policy_cache()
 
     # .. event_implemented_name: ROLE_ASSIGNMENT_CREATED
     # .. event_type: org.openedx.authz.role_assignment.created
@@ -282,9 +282,6 @@ def _add_role_assignment(subject: SubjectData, role: RoleData, scope: ScopeData)
             )
         )
     )
-
-    # Invalidate policy cache to ensure changes are picked up
-    AuthzEnforcer.invalidate_policy_cache()
     return True
 
 
@@ -314,10 +311,12 @@ def unassign_role_from_subject_in_scope(subject: SubjectData, role: RoleData, sc
     Returns:
         bool: True if the role was unassigned successfully, False otherwise.
     """
-    enforcer = AuthzEnforcer.get_enforcer()
-    success = enforcer.delete_roles_for_user_in_domain(
-        subject.namespaced_key, role.namespaced_key, scope.namespaced_key
-    )
+    with transaction.atomic():
+        success = AuthzEnforcer.get_adapter().remove_policy(
+            "g", "g", [subject.namespaced_key, role.namespaced_key, scope.namespaced_key]
+        )
+        if success:
+            AuthzEnforcer.invalidate_policy_cache()
 
     # .. event_implemented_name: ROLE_ASSIGNMENT_DELETED
     # .. event_type: org.openedx.authz.role_assignment.deleted
@@ -333,9 +332,6 @@ def unassign_role_from_subject_in_scope(subject: SubjectData, role: RoleData, sc
                 )
             )
         )
-
-    # Invalidate policy cache to ensure changes are picked up
-    AuthzEnforcer.invalidate_policy_cache()
     return success
 
 
@@ -633,8 +629,13 @@ def unassign_subject_from_all_roles(subject: SubjectData) -> bool:
     Returns:
         bool: True if any roles were removed, False otherwise.
     """
-    enforcer = AuthzEnforcer.get_enforcer()
-    return enforcer.remove_filtered_grouping_policy(GroupingPolicyIndex.SUBJECT.value, subject.namespaced_key)
+    with transaction.atomic():
+        removed = AuthzEnforcer.get_adapter().remove_filtered_policy(
+            "g", "g", GroupingPolicyIndex.SUBJECT.value, subject.namespaced_key
+        )
+        if removed:
+            AuthzEnforcer.invalidate_policy_cache()
+    return removed
 
 
 def get_all_role_assignments_per_scope_type(scope_types: tuple[type[ScopeData], ...]) -> list[RoleAssignmentData]:

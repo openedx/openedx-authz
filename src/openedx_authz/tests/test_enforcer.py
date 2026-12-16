@@ -382,9 +382,11 @@ class TestPolicyLoadingStrategies(PolicyLoadingTestSetupMixin):
         lib_scope = "lib^*"
         course_scope = "course-v1^*"
         org_scope = "org^*"
+        lti_scope = "lti-config^*"
 
         expected_lib_count = self._count_schema_policies(scope_pattern=lib_scope)
         expected_course_count = self._count_schema_policies(scope_pattern=course_scope)
+        expected_lti_count = self._count_schema_policies(scope_pattern=lti_scope)
         self._add_test_policies_for_multiple_scopes()
         # The previous function added 6 custom policies for courses, add to expected
         expected_course_count += 6
@@ -398,9 +400,13 @@ class TestPolicyLoadingStrategies(PolicyLoadingTestSetupMixin):
         self._load_policies_for_scope(org_scope)
         org_count = len(global_enforcer.get_policy())
 
+        self._load_policies_for_scope(lti_scope)
+        lti_count = len(global_enforcer.get_policy())
+
         self.assertEqual(lib_count, expected_lib_count)
         self.assertEqual(course_count, expected_course_count)
         self.assertEqual(org_count, 3)
+        self.assertEqual(lti_count, expected_lti_count)
 
         global_enforcer.clear_policy()
         combined_filter = Filter(v2=[lib_scope, course_scope])
@@ -412,7 +418,7 @@ class TestPolicyLoadingStrategies(PolicyLoadingTestSetupMixin):
         global_enforcer.load_policy()
         total_count = len(global_enforcer.get_policy())
 
-        self.assertEqual(total_count, lib_count + course_count + org_count)
+        self.assertEqual(total_count, lib_count + course_count + org_count + lti_count)
 
 
 class TestAutoLoadPolicy(AuthzEnforcerTestMixin, TransactionTestCase):

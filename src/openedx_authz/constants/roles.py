@@ -17,6 +17,7 @@ from openedx_authz.applets.course_team_roles.constants import (
     COURSE_STAFF,
     LEGACY_COURSE_ROLE_EQUIVALENCES,
 )
+from openedx_authz.applets.lti_configuration.constants import LTI_MANAGER
 
 __all__ = [
     "CCX_COACH",
@@ -32,4 +33,5 @@ __all__ = [
     "LIBRARY_AUTHOR",
     "LIBRARY_CONTRIBUTOR",
     "LIBRARY_USER",
+    "LTI_MANAGER",
 ]

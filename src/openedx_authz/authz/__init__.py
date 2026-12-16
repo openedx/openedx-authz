@@ -29,6 +29,8 @@ from openedx_authz.applets.learner_administration.constants import *
 from openedx_authz.applets.learner_administration.constants import __all__ as _learner_administration_constants
 from openedx_authz.applets.learner_grading.constants import *
 from openedx_authz.applets.learner_grading.constants import __all__ as _learner_grading_constants
+from openedx_authz.applets.lti_configuration.constants import *
+from openedx_authz.applets.lti_configuration.constants import __all__ as _lti_configuration_constants
 
 # Directory paths (relative to an importable top-level package) that contain
 # this distribution's ``.yaml`` schema files. Per ADR 0019, providers return
@@ -40,6 +42,7 @@ SCHEMA_DIRECTORIES: tuple[str, ...] = (
     "openedx_authz/applets/enrollments/schema",
     "openedx_authz/applets/learner_grading/schema",
     "openedx_authz/applets/learner_administration/schema",
+    "openedx_authz/applets/lti_configuration/schema",
 )
 
 __all__ = [
@@ -51,6 +54,7 @@ __all__ = [
     *_enrollments_constants,
     *_learner_administration_constants,
     *_learner_grading_constants,
+    *_lti_configuration_constants,
 ]
 
 

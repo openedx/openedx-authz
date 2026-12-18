@@ -82,7 +82,9 @@ operation, so the payload does not repeat it. The handler maps each event to its
 writes the audit record.
 
 As in `ADR 0012`_, the events are sent with ``transaction.on_commit``, a handler writes the audit
-record, and the same setting that disables the assignment audit handler disables this one.
+record, and the same setting that disables the assignment audit handler disables this one:
+``AUTHZ_AUDIT_RECORDS_ENABLED``, on by default. Turning it off stops both handlers from writing
+records. The events are still sent.
 
 5. Provenance of custom roles
 =============================
@@ -133,6 +135,23 @@ Source rows in the `ADR 0025`_ tables
 Those tables record which module contributed a definition, and they hold the current state. A user
 is not a module, and an audit needs every change, not only the latest one.
 
+Addendum (2026-12-10): typed event payloads
+*******************************************
+
+This amends section 4. The events carry typed fields instead of a ``changes`` JSON string, so
+the shape is part of the Avro schema and no field changes meaning between events, as the
+openedx-events `event design practices`_ recommend.
+
+* ``ROLE_DEFINITION_CREATED`` and ``ROLE_DEFINITION_DELETED`` carry ``RoleDefinitionData``: the
+  ``change_id``, the role, ``display_name``, ``description``, ``scope_types``, ``permissions`` and
+  ``actor_id``.
+* ``ROLE_DEFINITION_UPDATED`` carries ``RoleDefinitionChangeData``: the ``change_id``, the role,
+  ``description`` (the old and new values, or ``None`` if it did not change),
+  ``permissions_added``, ``permissions_removed`` and ``actor_id``.
+
+The audit table does not change. The handler stores each payload as the ``changes`` JSON of
+section 2.
+
 References
 **********
 
@@ -140,8 +159,10 @@ References
 * `ADR 0025`_
 * `ADR 0035`_
 * `ADR 0036`_
+* `Event design practices`_
 
 .. _ADR 0012: 0012-auditability.rst
 .. _ADR 0025: 0025-authorization-schema-source-tracking.rst
 .. _ADR 0035: 0035-custom-role-persistence.rst
 .. _ADR 0036: 0036-api-contract-for-custom-roles.rst
+.. _event design practices: https://docs.openedx.org/projects/openedx-events/en/latest/decisions/0016-event-design-practices.html

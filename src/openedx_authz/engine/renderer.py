@@ -45,6 +45,7 @@ so enforcer initialization still happens after Django settings are configured.
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 from crum import get_current_user
@@ -60,6 +61,7 @@ from openedx_authz.engine.schema.exceptions import SchemaApplyError
 from openedx_authz.engine.schema.types import CompiledSchema, RoleDefinition
 from openedx_authz.models import schema as schema_models
 from openedx_authz.models.core import RoleAssignmentAudit
+from openedx_authz.role_events import RoleChange
 
 logger = logging.getLogger(__name__)
 
@@ -589,6 +591,13 @@ class SchemaApplier:
             )
         schema_models.AuthzRolePermission.objects.filter(pk__in=[grant.pk for grant in grants]).delete()
         schema_models.AuthzRoleDefinition.objects.filter(pk__in=affected_role_pks).update(updated_at=Now())
+        # One change per role, each sent only if the apply commits, like the assignment removals
+        # above. A deployment has no user, so the actor is normally None.
+        dropped: dict[schema_models.AuthzRoleDefinition, set[str]] = defaultdict(set)
+        for grant in grants:
+            dropped[grant.role].add(grant.permission.identifier)
+        for role, permissions in sorted(dropped.items(), key=lambda item: item[0].role_id):
+            RoleChange().send_updated(role, permissions_removed=sorted(permissions))
 
     @staticmethod
     def _row_sort_key(row: PolicyRow) -> tuple[str, str, str, str]:

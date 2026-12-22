@@ -1764,7 +1764,7 @@ requires-dist = [
     { name = "edx-organizations" },
     { name = "jsonschema", specifier = ">=4.0" },
     { name = "openedx-atlas" },
-    { name = "openedx-events" },
+    { name = "openedx-events", specifier = ">=11.4.0" },
     { name = "openedx-filters", specifier = ">=3.15.0" },
     { name = "pycasbin" },
 ]
@@ -1848,7 +1848,7 @@ test-base = [
 
 [[package]]
 name = "openedx-events"
-version = "11.3.0"
+version = "11.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -1860,9 +1860,9 @@ dependencies = [
     { name = "fastavro" },
     { name = "setuptools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5f/c3/4d8ce315a7ea0657ce911ed94abbac32c1c3936fd353339d38021cc916dd/openedx_events-11.3.0.tar.gz", hash = "sha256:f8fdffcae882b8c656a5b44f16a018bbc02fc86fecf41f0020d6be2576e67f9a", size = 583424, upload-time = "2026-11-03T13:30:52.913Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/24/992feb55d91889c6f27f6f3a1d95797138c90a6695d30d0c41c784c80fb9/openedx_events-11.4.0.tar.gz", hash = "sha256:46455e319dc953e27305c956cde47d831a69a663599375e4fb32697e79f0c775", size = 584771, upload-time = "2026-12-15T20:55:39.476Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/83/af79da2b3b4b76889b9970a6676f912ee839abdfe959222ebee0750d0143/openedx_events-11.3.0-py3-none-any.whl", hash = "sha256:50aeb6db3c7460c4b163c212bf902d33281e3a719e0f63d4cfb4aef5ce4729e6", size = 57608, upload-time = "2026-11-03T13:30:51.532Z" },
+    { url = "https://files.pythonhosted.org/packages/92/eb/a96b6c1989cd51a95e726b7f6afeccb61d393800ff1cb22dacfca99f9876/openedx_events-11.4.0-py3-none-any.whl", hash = "sha256:fd3e523b2fd756042751dfc8b5c31bf4cd8f9f599db684d26be74bc3de041db6", size = 58579, upload-time = "2026-12-15T20:55:38.321Z" },
 ]
 
 [[package]]

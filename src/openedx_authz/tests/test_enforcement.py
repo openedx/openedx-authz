@@ -31,7 +31,10 @@ from openedx_authz.authz import (
     MANAGE_LIBRARY_TEAM,
     VIEW_LIBRARY,
 )
-from openedx_authz.engine.matcher import is_admin_or_superuser_check
+from openedx_authz.engine.matcher import (
+    is_admin_or_superuser_check,
+    make_resource_parent_matcher,
+)
 from openedx_authz.tests.test_utils import (
     make_action_key,
     make_course_assignment,
@@ -94,6 +97,7 @@ class CasbinEnforcementTestCase(TestCase):
 
         cls.enforcer = casbin.Enforcer(model_file)
         cls.enforcer.add_function("is_staff_or_superuser", is_admin_or_superuser_check)
+        cls.enforcer.add_function("resource_parent_match", make_resource_parent_matcher(cls.enforcer))
         cls.enforcer.add_named_domain_matching_func("g", key_match_func)
 
     def _load_policy(self, policy: list[str]) -> None:

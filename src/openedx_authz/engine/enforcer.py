@@ -283,7 +283,10 @@ class AuthzEnforcer:
             SyncedEnforcer: Configured Casbin enforcer with adapter and auto-sync
         """
         # Avoid circular import
-        from openedx_authz.engine.matcher import is_admin_or_superuser_check  # pylint: disable=import-outside-toplevel
+        from openedx_authz.engine.matcher import (  # pylint: disable=import-outside-toplevel
+            is_admin_or_superuser_check,
+            make_resource_parent_matcher,
+        )
 
         # Configure logging BEFORE initialize_enforcer() because it creates a ProxyEnforcer
         # that doesn't pass logging config and would use Casbin's defaults
@@ -303,6 +306,7 @@ class AuthzEnforcer:
         adapter = ExtendedAdapter()
         enforcer = SyncedEnforcer(settings.CASBIN_MODEL, adapter)
         enforcer.add_function("is_staff_or_superuser", is_admin_or_superuser_check)
+        enforcer.add_function("resource_parent_match", make_resource_parent_matcher(enforcer))
         enforcer.add_named_domain_matching_func("g", key_match_func)
 
         return enforcer

@@ -17,6 +17,7 @@ from organizations.models import Organization
 from openedx_authz.authz import (
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_VIEW_COURSE_TEAM,
+    LTI_CONFIG_MANAGE_CONFIG,
     MANAGE_LIBRARY_TEAM,
     VIEW_LIBRARY_TEAM,
 )
@@ -42,6 +43,8 @@ __all__ = [
     "AuthzBaseClass",
     "ContentLibraryData",
     "CourseOverviewData",
+    "LTIConfigurationData",
+    "OrgLTIConfigurationGlobData",
     "DefinitionKind",
     "GroupingPolicyIndex",
     "OrgCourseOverviewGlobData",
@@ -50,6 +53,7 @@ __all__ = [
     "PermissionData",
     "PlatformContentLibraryGlobData",
     "PlatformCourseOverviewGlobData",
+    "PlatformLTIConfigurationGlobData",
     "PlatformGlobData",
     "PolicyIndex",
     "RoleAssignmentData",
@@ -593,6 +597,49 @@ class ScopeData(AuthZData, metaclass=ScopeMeta):
             bool: True if the scope exists, False otherwise.
         """
         raise NotImplementedError("Subclasses must implement exists method.")
+
+
+@define
+class LTIConfigurationData(ScopeData):
+    # TODO: Move LTI-specific scope data with the applet to the LTI repository.
+    """A reusable LTI configuration scope owned by the LTI application."""
+
+    NAMESPACE: ClassVar[str] = "lti-config"
+    ID_SEPARATOR: ClassVar[str] = ":"
+
+    @property
+    def org(self) -> str | None:
+        """Return the organization segment from an LTI configuration key."""
+        parts = self.external_key.split(EXTERNAL_KEY_SEPARATOR)
+        return parts[1] if len(parts) == 3 else None
+
+    @classmethod
+    def validate_external_key(cls, external_key: str) -> bool:
+        """Validate organization-scoped and site-scoped LTI configuration keys."""
+        parts = external_key.split(EXTERNAL_KEY_SEPARATOR)
+        return (
+            len(parts) in (2, 3)
+            and parts[0] == cls.NAMESPACE
+            and all(part and GLOBAL_SCOPE_WILDCARD not in part for part in parts[1:])
+        )
+
+    @classmethod
+    def get_admin_view_permission(cls) -> PermissionData:
+        """Return the permission used to view LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
+
+    @classmethod
+    def get_admin_manage_permission(cls) -> PermissionData:
+        """Return the permission used to manage LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
+
+    def get_object(self) -> None:
+        """LTI configuration records are owned by the integrating application."""
+        return None
+
+    def exists(self) -> bool:
+        """AuthZ accepts the reference without owning the LTI configuration record."""
+        return True
 
 
 @define
@@ -1293,6 +1340,41 @@ class PlatformCourseOverviewGlobData(PlatformGlobData):
             PermissionData: The permission required to manage this scope in the admin console.
         """
         return COURSES_MANAGE_COURSE_TEAM
+
+
+@define
+class OrgLTIConfigurationGlobData(OrgGlobData):
+    """Organization-level glob for reusable LTI configurations."""
+
+    NAMESPACE: ClassVar[str] = "lti-config"
+    ID_SEPARATOR: ClassVar[str] = ":"
+
+    @classmethod
+    def get_admin_view_permission(cls) -> PermissionData:
+        """Return the permission used to view LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
+
+    @classmethod
+    def get_admin_manage_permission(cls) -> PermissionData:
+        """Return the permission used to manage LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
+
+
+@define
+class PlatformLTIConfigurationGlobData(PlatformGlobData):
+    """Platform-level glob for reusable LTI configurations."""
+
+    NAMESPACE: ClassVar[str] = "lti-config"
+
+    @classmethod
+    def get_admin_view_permission(cls) -> PermissionData:
+        """Return the permission used to view LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
+
+    @classmethod
+    def get_admin_manage_permission(cls) -> PermissionData:
+        """Return the permission used to manage LTI configuration assignments."""
+        return LTI_CONFIG_MANAGE_CONFIG
 
 
 @define

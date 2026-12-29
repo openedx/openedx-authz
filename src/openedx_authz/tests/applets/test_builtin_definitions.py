@@ -17,6 +17,7 @@ from openedx_authz.authz import (
     LIBRARY_AUTHOR,
     LIBRARY_CONTRIBUTOR,
     LIBRARY_USER,
+    LTI_MANAGER,
 )
 from openedx_authz.data import PermissionData
 from openedx_authz.engine.schema.pipeline import SchemaPipeline
@@ -52,6 +53,7 @@ class TestBuiltinAppletDefinitions:
             COURSE_LIMITED_STAFF,
             COURSE_DATA_RESEARCHER,
             COURSE_BETA_TESTER,
+            LTI_MANAGER,
         )
 
         compiled = SchemaPipeline().compile()

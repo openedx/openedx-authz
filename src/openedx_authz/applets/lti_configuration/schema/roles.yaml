@@ -1,0 +1,12 @@
+schema_version: "1.0"
+priority: 100
+
+roles:
+  - id: lti_manager
+    display_name: LTI Manager
+    description: Create and manage reusable LTI configurations within assigned organization or site scopes.
+    scopes:
+      - lti-config
+    permissions:
+      - lti_config.create_config
+      - lti_config.manage_config

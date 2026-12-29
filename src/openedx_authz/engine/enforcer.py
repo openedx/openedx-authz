@@ -53,20 +53,26 @@ class AuthzEnforcer:
         enforcer = AuthzEnforcer()
         allowed = enforcer.enforce(user, resource, action)
 
-    Any of the two approaches will yield the same singleton enforcer instance.
-    Only ``get_enforcer()`` reloads the policy when it has changed since the last load.
+    ``get_enforcer()`` returns the current enforcer and reloads the policy when it has
+    changed since the last load. A reload replaces the enforcer, so ``AuthzEnforcer()``
+    and a reference kept from an earlier call can point to a previous one, and never reload.
+    A check that overlaps another thread's reload uses the previous policy.
 
     Attributes:
         _enforcer (SyncedEnforcer): The singleton enforcer instance.
         _adapter (ExtendedAdapter): The singleton adapter instance.
         _init_lock (threading.Lock): Serializes the one-time build and first load
             of the singleton so concurrent first callers share one loaded enforcer.
+        _reload_lock (threading.Lock): Held by the one thread loading a replacement enforcer.
+        _local (threading.local): Whether this thread changed the policy since its last check.
     """
 
     _enforcer = None
     _adapter = None
     _last_policy_loaded_version = None
     _init_lock = threading.Lock()
+    _reload_lock = threading.Lock()
+    _local = threading.local()
 
     def __new__(cls):
         """Singleton pattern to ensure a single enforcer instance."""
@@ -200,6 +206,9 @@ class AuthzEnforcer:
         and reloads it if necessary. Creates and loads the singleton enforcer
         if it does not exist yet.
 
+        While another thread reloads, this returns at once and the previous policy is used,
+        unless this thread changed the policy since its last check; then it waits.
+
         Returns:
             None
         """
@@ -207,10 +216,20 @@ class AuthzEnforcer:
         last_version = cls._get_or_init_policy_version()
 
         if cls._last_policy_loaded_version is None or last_version != cls._last_policy_loaded_version:
-            # Policy has been modified since last load; reload it
-            cls._enforcer.load_policy()
-            cls._last_policy_loaded_version = last_version
-            logger.info(f"Reloaded policy to version {last_version}")
+            if not cls._reload_lock.acquire(blocking=getattr(cls._local, "wrote", False)):
+                return
+            try:
+                if last_version != cls._last_policy_loaded_version:
+                    enforcer = cls._new_enforcer()
+                    enforcer.load_policy()
+                    enforcer.enable_auto_save(cls.is_auto_save_enabled())
+                    old, cls._enforcer = cls._enforcer, enforcer
+                    cls._last_policy_loaded_version = last_version
+                    old.stop_auto_load_policy()
+                    logger.info(f"Reloaded policy to version {last_version}")
+            finally:
+                cls._reload_lock.release()
+        cls._local.wrote = False
 
     @classmethod
     def _get_or_init_policy_version(cls):
@@ -239,6 +258,7 @@ class AuthzEnforcer:
         """
         new_version = uuid4()
         PolicyCacheControl.set_version(new_version)
+        cls._local.wrote = True
         logger.info(f"Invalidated policy cache to version {new_version}")
 
     @classmethod
@@ -282,9 +302,6 @@ class AuthzEnforcer:
         Returns:
             SyncedEnforcer: Configured Casbin enforcer with adapter and auto-sync
         """
-        # Avoid circular import
-        from openedx_authz.engine.matcher import is_admin_or_superuser_check  # pylint: disable=import-outside-toplevel
-
         # Configure logging BEFORE initialize_enforcer() because it creates a ProxyEnforcer
         # that doesn't pass logging config and would use Casbin's defaults
         cls._configure_logging()
@@ -299,6 +316,14 @@ class AuthzEnforcer:
         except Exception as e:
             logger.error(f"Failed to initialize Casbin enforcer with DB alias '{db_alias}': {e}")
             raise
+
+        return cls._new_enforcer()
+
+    @classmethod
+    def _new_enforcer(cls) -> SyncedEnforcer:
+        """Return a new, unloaded enforcer with the authz model, adapter and functions."""
+        # Avoid circular import
+        from openedx_authz.engine.matcher import is_admin_or_superuser_check  # pylint: disable=import-outside-toplevel
 
         adapter = ExtendedAdapter()
         enforcer = SyncedEnforcer(settings.CASBIN_MODEL, adapter)

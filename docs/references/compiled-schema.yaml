@@ -59,6 +59,7 @@ roles:
       - courses.manage_bulk_learner_grading
       - courses.manage_learner_grading
       - courses.view_gradebook
+      - courses.view_open_responses_tab
   course_auditor:
     display_name: Course Auditor
     description: Can view course content and settings, but cannot make changes.
@@ -155,6 +156,7 @@ roles:
       learner_grading:
       - courses.manage_learner_grading
       - courses.view_gradebook
+      - courses.view_open_responses_tab
   course_staff:
     display_name: Course Staff
     description: Can publish content and manage the course lifecycle in Studio.
@@ -210,6 +212,7 @@ roles:
       learner_grading:
       - courses.manage_learner_grading
       - courses.view_gradebook
+      - courses.view_open_responses_tab
   library_admin:
     display_name: Library Admin
     description: The Library Admin has full control over the library, including managing users, modifying content, and handling publishing workflows. They ensure content is properly maintained and accessible as needed.
@@ -989,6 +992,18 @@ permissions:
     icon: visibility
     hidden: false
     depends_on: []
+  courses.view_open_responses_tab:
+    applet: learner_grading
+    namespace: courses
+    name: view_open_responses_tab
+    display_name: View open responses
+    description: View the summary and statistics of open response assessments.
+    category_id: course_open_responses
+    scopes:
+    - course-v1
+    icon: visibility
+    hidden: false
+    depends_on: []
   courses.view_pages_and_resources:
     applet: course_authoring
     namespace: courses
@@ -1079,6 +1094,12 @@ categories:
     display_name: Library updates
     description: Permissions for reviewing and applying content updates from linked libraries.
     icon: library_books
+    hidden: false
+  course_open_responses:
+    applet: learner_grading
+    display_name: Open responses
+    description: Permissions for viewing open response assessment metrics in the Instructor Dashboard.
+    icon: assignment
     hidden: false
   course_pages_resources:
     applet: course_authoring

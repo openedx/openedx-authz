@@ -158,6 +158,13 @@ Permissions for viewing learner grades and using grading tools in the Instructor
 - **Manage learner grading** (``courses.manage_learner_grading``): Use grading tools for individual learners. Reset attempts, rescore submissions, override scores, and clear saved problem state.
 - **Manage bulk learner grading** (``courses.manage_bulk_learner_grading``): Use grading tools for all learners in the course. Reset attempts, rescore submissions, and clear saved problem state in bulk.
 
+Open responses
+==============
+
+Permissions for viewing open response assessment metrics in the Instructor Dashboard.
+
+- **View open responses** (``courses.view_open_responses_tab``): View the summary and statistics of open response assessments.
+
 Learner extensions
 ==================
 
@@ -248,6 +255,9 @@ Roles and Permissions Summary Table
    courses.view_gradebook                        ✅             ✅             ❌                    ❌
    courses.manage_learner_grading                ✅             ✅             ❌                    ❌
    courses.manage_bulk_learner_grading           ✅             ❌             ❌                    ❌
+   **Open responses**
+   --------------------------------------------- -------------- -------------- --------------------- --------------
+   courses.view_open_responses_tab               ✅             ✅             ❌                    ❌
    **Learner extensions**
    --------------------------------------------- -------------- -------------- --------------------- --------------
    courses.view_learner_extensions               ✅             ✅             ❌                    ❌

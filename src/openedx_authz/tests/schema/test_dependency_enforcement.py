@@ -36,6 +36,7 @@ INSTRUCTOR_DASHBOARD_G2_ROWS = {
     ("courses.manage_learner_extensions", "courses.view_learner_course_status"),
     ("courses.manage_bulk_learner_grading", "courses.manage_learner_grading"),
     ("courses.view_gradebook", "courses.view_course_info"),
+    ("courses.view_open_responses_tab", "courses.view_course_info"),
 }
 
 BUILT_IN_G2_ROWS = LEGACY_LIBRARY_G2_ROWS | INSTRUCTOR_DASHBOARD_G2_ROWS

@@ -83,7 +83,7 @@ Both rules rely on the `edX DDD Bounded Contexts`_ map, which shows the context 
      - Viewing and changing course enrollments
    * - ``learner_grading``
      - Consuming Learning Content
-     - The gradebook and grading tools for individual learners
+     - The gradebook, grading tools, and open response assessment metrics
    * - ``learner_administration``
      - Support Learning
      - Course information, learner extensions, and cohorts

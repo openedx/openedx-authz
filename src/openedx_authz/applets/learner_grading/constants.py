@@ -6,6 +6,7 @@ __all__ = [
     "COURSES_VIEW_GRADEBOOK",
     "COURSES_MANAGE_LEARNER_GRADING",
     "COURSES_MANAGE_BULK_LEARNER_GRADING",
+    "COURSES_VIEW_OPEN_RESPONSES_TAB",
 ]
 
 COURSES_NAMESPACE = "courses"
@@ -22,5 +23,10 @@ COURSES_MANAGE_LEARNER_GRADING = PermissionData(
 
 COURSES_MANAGE_BULK_LEARNER_GRADING = PermissionData(
     action=ActionData(external_key=f"{COURSES_NAMESPACE}.manage_bulk_learner_grading"),
+    effect="allow",
+)
+
+COURSES_VIEW_OPEN_RESPONSES_TAB = PermissionData(
+    action=ActionData(external_key=f"{COURSES_NAMESPACE}.view_open_responses_tab"),
     effect="allow",
 )

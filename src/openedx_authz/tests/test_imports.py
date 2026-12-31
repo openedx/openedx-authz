@@ -82,6 +82,7 @@ class TestImports(TestCase):
                 "COURSES_VIEW_GRADEBOOK",
                 "COURSES_MANAGE_LEARNER_GRADING",
                 "COURSES_MANAGE_BULK_LEARNER_GRADING",
+                "COURSES_VIEW_OPEN_RESPONSES_TAB",
             ),
             "openedx_authz.applets.learner_administration.constants": (
                 "COURSES_VIEW_COURSE_INFO",

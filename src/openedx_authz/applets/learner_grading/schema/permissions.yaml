@@ -1,13 +1,17 @@
 schema_version: "1.1"
 priority: 100
 
-# Icons are Paragon icon names (@openedx/paragon/icons).
+# Icons are identifiers from the Open edX AuthZ icon set (docs/references/icons.rst).
 
 permission_categories:
   - id: course_learner_grading
     display_name: Learner grading
     description: Permissions for viewing learner grades and using grading tools in the Instructor Dashboard.
     icon: grading
+  - id: course_open_responses
+    display_name: Open responses
+    description: Permissions for viewing open response assessment metrics in the Instructor Dashboard.
+    icon: assignment
 
 permissions:
   - namespace: courses
@@ -41,3 +45,13 @@ permissions:
     icon: settings
     depends_on:
       - courses.manage_learner_grading
+  - namespace: courses
+    name: view_open_responses_tab
+    display_name: View open responses
+    description: View the summary and statistics of open response assessments.
+    category_id: course_open_responses
+    scopes:
+      - course-v1
+    icon: visibility
+    depends_on:
+      - courses.view_course_info

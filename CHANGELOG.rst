@@ -30,7 +30,8 @@ Added
 =====
 
 * Added ``courses.view_open_responses_tab`` for the Open Responses tab of the Instructor Dashboard.
-  It is granted to the Course Admin, Course Staff and legacy limited staff roles.
+  It depends on ``courses.view_course_info`` and is granted to the Course Admin, Course Staff and
+  legacy limited staff roles.
 * Added the storage for custom roles in the role definition table (ADR 0035), in migration
   ``0014_add_custom_role_fields``: a ``definition_kind`` (``static`` or ``user_defined``) and a
   ``removed_at`` time. Existing roles stay ``static``. The role catalog now returns the stored

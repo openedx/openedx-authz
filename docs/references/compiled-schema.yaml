@@ -1003,7 +1003,8 @@ permissions:
     - course-v1
     icon: visibility
     hidden: false
-    depends_on: []
+    depends_on:
+    - courses.view_course_info
   courses.view_pages_and_resources:
     applet: course_authoring
     namespace: courses

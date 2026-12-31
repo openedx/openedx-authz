@@ -277,21 +277,21 @@ class TestPolicyStoreEnforcerResolution:
 
         with mock.patch("openedx_authz.engine.policy.AuthzEnforcer") as authz_enforcer:
             store.get_policy_rows()
-            authz_enforcer.get_enforcer.assert_not_called()
+            authz_enforcer.new_enforcer.assert_not_called()
 
     def test_bare_store_resolves_the_enforcer_lazily_on_first_use(self):
-        """A bare ``PolicyStore()`` resolves ``AuthzEnforcer.get_enforcer()`` once, on use."""
+        """A bare ``PolicyStore()`` resolves ``AuthzEnforcer.new_enforcer()`` once, on use."""
         resolved = FakeEnforcer(policies=[["role^editor", "act^courses.view", "course-v1^*", "allow"]])
         store = PolicyStore()
 
         with mock.patch("openedx_authz.engine.policy.AuthzEnforcer") as authz_enforcer:
-            authz_enforcer.get_enforcer.return_value = resolved
+            authz_enforcer.new_enforcer.return_value = resolved
 
             # Not resolved at construction — only when a method is first called.
-            authz_enforcer.get_enforcer.assert_not_called()
+            authz_enforcer.new_enforcer.assert_not_called()
             first = store.get_policy_rows()
             second = store.get_policy_rows()
 
         assert first == second == [PolicyRow("role^editor", "act^courses.view", "course-v1^*", "allow")]
         # Cached after the first resolution: one lookup despite two calls.
-        authz_enforcer.get_enforcer.assert_called_once_with()
+        authz_enforcer.new_enforcer.assert_called_once_with()

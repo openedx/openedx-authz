@@ -186,12 +186,12 @@ class PolicyStore:
 
     Speaks :class:`PolicyRow` / :class:`GroupingRow` so callers never touch the
     raw ``list[str]`` row shape or the enforcer handle. The underlying enforcer is
-    resolved lazily (``AuthzEnforcer.get_enforcer()``) on first use unless one is
+    resolved lazily (``AuthzEnforcer.new_enforcer()``) on first use unless one is
     injected, so a caller can build a bare ``PolicyStore()`` and let it manage the
     handle. Deliberately *not* transaction-aware: the mutating methods delegate
     straight to the enforcer, which mutates its in-memory model and database
     together, so the caller remains responsible for wrapping a batch in
-    ``transaction.atomic()`` and for invalidating the policy cache on failure.
+    ``transaction.atomic()`` and for invalidating the policy cache inside it.
     """
 
     def __init__(self, enforcer=None):
@@ -199,7 +199,7 @@ class PolicyStore:
         enforcer: An optional Casbin enforcer to operate on — any object exposing
             the ``get_policy``/``add_policy``/``remove_policy``/
             ``get_grouping_policy``/``remove_grouping_policy`` surface (a fake, in
-            tests). When omitted, the store resolves ``AuthzEnforcer.get_enforcer()``
+            tests). When omitted, the store resolves ``AuthzEnforcer.new_enforcer()``
             lazily on first use, so callers never have to hold or pass the enforcer
             handle. The store opens no transaction of its own.
         """
@@ -209,14 +209,14 @@ class PolicyStore:
     def _resolved_enforcer(self):
         """Resolve and cache the enforcer, deferring instantiation to honor timing.
 
-        ``AuthzEnforcer.get_enforcer()`` reads ``CASBIN_MODEL``/``CASBIN_DB_ALIAS``
+        ``AuthzEnforcer.new_enforcer()`` reads ``CASBIN_MODEL``/``CASBIN_DB_ALIAS``
         and initializes Casbin, so it must run after Django settings are configured
         — never at import or construction time. Resolving on first access (rather
         than in ``__init__``) keeps a bare ``PolicyStore()`` safe to build early
         while still hiding the enforcer handle from callers.
         """
         if self._enforcer is None:
-            self._enforcer = AuthzEnforcer.get_enforcer()
+            self._enforcer = AuthzEnforcer.new_enforcer()
         return self._enforcer
 
     def get_policy_rows(self) -> list[PolicyRow]:
@@ -265,9 +265,13 @@ class PolicyStore:
         rows the lock just made visible, rather than a prior run's version-gated
         in-memory snapshot. Delegating through the store (instead of reaching for
         the global enforcer) keeps the applier's "never hold the enforcer handle"
-        contract and lets injected fakes model the reload.
+        contract and lets injected fakes model the reload. A store that has not
+        resolved its enforcer yet loads it here, once.
         """
-        self._resolved_enforcer.load_policy()
+        if self._enforcer is None:
+            self._enforcer = AuthzEnforcer.new_enforcer()
+        else:
+            self._enforcer.load_policy()
 
 
 @contextmanager

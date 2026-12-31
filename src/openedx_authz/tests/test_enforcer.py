@@ -13,13 +13,24 @@ from uuid import uuid4
 from casbin import SyncedEnforcer
 from casbin_adapter.models import CasbinRule
 from ddt import data as ddt_data
-from ddt import ddt
+from ddt import ddt, unpack
 from django.conf import settings
-from django.db import OperationalError, ProgrammingError, connections
+from django.contrib.auth import get_user_model
+from django.db import OperationalError, ProgrammingError, connections, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 
+from openedx_authz.api.custom_roles import create_custom_role
+from openedx_authz.api.users import (
+    assign_role_to_user_in_scope,
+    is_user_allowed,
+    unassign_all_roles_from_user,
+    unassign_role_from_user,
+)
+from openedx_authz.authz import DELETE_LIBRARY, LIBRARY_ADMIN
 from openedx_authz.engine.enforcer import AuthzEnforcer
 from openedx_authz.engine.filter import Filter
+from openedx_authz.engine.policy import PolicyRow
+from openedx_authz.engine.schema.pipeline import SchemaPipeline
 from openedx_authz.models.engine import PolicyCacheControl
 from openedx_authz.tests.test_utils import (
     AuthzEnforcerTestMixin,
@@ -649,7 +660,10 @@ class TestPolicyReloadError(AuthzEnforcerTestMixin, TestCase):
         enforcer.add_policy(make_role_key("fake_role"), action, make_scope_key("lib", "*"), "allow")
         enforcer.add_role_for_user_in_domain(user, make_role_key("fake_role"), scope)
         version = AuthzEnforcer._last_policy_loaded_version  # pylint: disable=protected-access
-        AuthzEnforcer.invalidate_policy_cache()
+        # Run the on_commit hook, as a real transaction would, so the invalidation's
+        # uncommitted-writes diversion ends and the reload below hits the shared enforcer.
+        with self.captureOnCommitCallbacks(execute=True):
+            AuthzEnforcer.invalidate_policy_cache()
 
         with mock.patch.object(CasbinRule.objects, "using", side_effect=error_class):
             with self.assertRaises(error_class):
@@ -827,3 +841,103 @@ class TestEnforcerConcurrentInitialization(AuthzEnforcerTestMixin, TransactionTe
 
         self._assert_loaded_singleton()
         start.assert_called_once_with(30)
+
+
+@ddt
+class TestUncommittedRoleWrites(AuthzEnforcerTestMixin, TransactionTestCase):
+    """Role writes reach other threads only when their transaction commits."""
+
+    SCOPE = "lib:Org1:uncommitted"
+
+    def setUp(self):
+        """Store the static policies and a user to assign."""
+        super().setUp()
+        seed_static_authorization_policies(AuthzEnforcer.get_enforcer())
+        self.username = get_user_model().objects.create_user(username="uncommitted").username
+        self.request = (make_user_key(self.username), make_action_key(DELETE_LIBRARY.identifier), f"lib^{self.SCOPE}")
+
+    def _allowed(self) -> bool:
+        return is_user_allowed(self.username, DELETE_LIBRARY.identifier, self.SCOPE)
+
+    def _assign(self):
+        assign_role_to_user_in_scope(self.username, LIBRARY_ADMIN.external_key, self.SCOPE)
+
+    def _unassign(self):
+        unassign_role_from_user(self.username, LIBRARY_ADMIN.external_key, self.SCOPE)
+
+    def _unassign_all(self):
+        unassign_all_roles_from_user(self.username)
+
+    @ddt_data(True, False)
+    def test_other_thread_sees_assignment_only_after_commit(self, commit):
+        """Thread B does not see thread A's assignment while A's transaction is open, nor after a rollback.
+
+        SQLite locks the version row while A's transaction is open, so B skips the version check.
+        """
+        assigned, checked = threading.Event(), threading.Event()
+
+        def assign():
+            try:
+                with transaction.atomic():
+                    self._assign()
+                    assigned.set()
+                    checked.wait(10)
+                    transaction.set_rollback(not commit)
+            finally:
+                connections.close_all()
+
+        writer = threading.Thread(target=assign)
+        writer.start()
+        try:
+            self.assertTrue(assigned.wait(10))
+            with mock.patch.object(AuthzEnforcer, "load_policy_if_needed"):
+                self.assertFalse(AuthzEnforcer.get_enforcer().enforce(*self.request))
+        finally:
+            checked.set()
+            writer.join(10)
+
+        self.assertEqual(self._allowed(), commit)
+
+    @ddt_data(("_assign", False), ("_unassign", True), ("_unassign_all", True))
+    @unpack
+    def test_rolled_back_write_is_undone(self, write, assigned):
+        """A role write that rolls back leaves permission checks as they were."""
+        if assigned:
+            self._assign()
+        self.assertEqual(self._allowed(), assigned)
+
+        with transaction.atomic():
+            getattr(self, write)()
+            transaction.set_rollback(True)
+
+        self.assertEqual(self._allowed(), assigned)
+
+    def test_rolled_back_custom_role_is_undone(self):
+        """A rolled-back custom role creation leaves no grant in the shared policy."""
+        SchemaPipeline().apply()
+        view_library = "content_libraries.view_library"
+        kept = create_custom_role("Kept role", "", "lib", [view_library])
+        kept_grant = PolicyRow.from_grant(kept.role_id, view_library, "lib").as_policy()
+        # Also reloads the shared enforcer, so the rollback below cannot hide behind a later reload.
+        self.assertTrue(AuthzEnforcer.get_enforcer().has_policy(*kept_grant))
+
+        with transaction.atomic():
+            rolled_back = create_custom_role("Rolled back role", "", "lib", [view_library])
+            transaction.set_rollback(True)
+
+        enforcer = AuthzEnforcer.get_enforcer()
+        self.assertTrue(enforcer.has_policy(*kept_grant))
+        rolled_back_grant = PolicyRow.from_grant(rolled_back.role_id, view_library, "lib").as_policy()
+        self.assertFalse(enforcer.has_policy(*rolled_back_grant))
+
+    def test_own_writes_are_seen_until_rolled_back(self):
+        """The writing thread sees its own uncommitted writes, minus a rolled-back savepoint."""
+        with transaction.atomic():
+            self._assign()
+            with transaction.atomic():
+                self._unassign()
+                transaction.set_rollback(True)
+            self.assertTrue(self._allowed())
+            transaction.set_rollback(True)
+
+        self.assertFalse(self._allowed())

@@ -115,7 +115,7 @@ class TestPolicyStoreInjection:
         # Patch the enforcer accessor to prove it is never touched at construction.
         with mock.patch("openedx_authz.engine.renderer.AuthzEnforcer") as authz_enforcer:
             assert applier._policy_store is sentinel  # pylint: disable=protected-access
-            authz_enforcer.get_enforcer.assert_not_called()
+            authz_enforcer.new_enforcer.assert_not_called()
 
 
 class TestEmitAssignmentDeleted:

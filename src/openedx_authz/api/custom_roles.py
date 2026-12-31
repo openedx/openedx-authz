@@ -19,7 +19,6 @@ from openedx_events.authz.data import RoleDescriptionChangeData as RoleDescripti
 
 from openedx_authz.api.data import RoleData
 from openedx_authz.api.exceptions import (
-    CustomRoleError,
     CustomRoleHasAssignmentsError,
     CustomRoleNameTakenError,
     CustomRoleNotFoundError,
@@ -274,20 +273,12 @@ def _writing_custom_roles() -> Iterator[PolicyStore]:
     Yields the policy store the change writes its ``p`` rows through.
 
     The cache is invalidated inside the transaction, so the new version commits together with the
-    rows. If the change fails for any other reason than an invalid request, the in-memory policy
-    may already hold rows the database rolled back, so the cache is invalidated again after the
-    rollback to force a reload (ADR 0018 §5).
+    rows.
     """
     policy_store = PolicyStore()
-    try:
-        with serialized_policy_update(policy_store):
-            yield policy_store
-            AuthzEnforcer.invalidate_policy_cache()
-    except CustomRoleError:
-        raise
-    except Exception:
+    with serialized_policy_update(policy_store):
+        yield policy_store
         AuthzEnforcer.invalidate_policy_cache()
-        raise
 
 
 def _validate_text(field: str, value: object) -> None:
